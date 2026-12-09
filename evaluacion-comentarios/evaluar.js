@@ -179,7 +179,10 @@ async function main() {
 
     // Barandas de siempre (deberían cumplirse por construcción; si no, es un bug).
     if (salida.publica) {
-      const m = motivoInseguro(salida.publica, 220)
+      // En un hilo, el código antepone "@usuario " de quien comentó (se responde al
+      // comentario principal): esa mención es a propósito; cualquier otra no.
+      const sinMencionPropia = caso.enHilo ? salida.publica.replace(/^@cliente_eval /, '') : salida.publica
+      const m = motivoInseguro(sinMencionPropia, 220)
       if (m) salida.fallos.push(`la respuesta pública no es segura (${m})`)
     }
     // Muebles nombrados que nada respalda (fuera del enlace, que lo pone el código).

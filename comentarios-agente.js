@@ -435,7 +435,10 @@ function crearAgenteComentarios(deps) {
     const usuarioId = value?.from?.id ?? null
     const usuario   = value?.from?.username ?? null
     const mediaId   = value?.media?.id ?? null
-    const info = { commentId, texto, usuarioId, usuario, mediaId, enHilo: !!value?.parent_id }
+    // padreId: el comentario principal del hilo. Instagram solo deja responder comentarios
+    // principales (a una respuesta, Meta devuelve el error 100, visto el 2026-12-10).
+    const padreId   = value?.parent_id ?? null
+    const info = { commentId, texto, usuarioId, usuario, mediaId, enHilo: !!padreId, padreId }
 
     if (!commentId) return { ...info, motivo: 'sin id' }
     const propio = cuentaPropiaUsuario()
@@ -467,7 +470,7 @@ function crearAgenteComentarios(deps) {
       if (f.motivo === 'hostil') alertarHostil(f)
       return { accion: 'nada', motivo: f.motivo }
     }
-    const { commentId, texto, usuarioId, usuario, mediaId, enHilo } = f
+    const { commentId, texto, usuarioId, usuario, mediaId, enHilo, padreId } = f
 
     // Spam: una persona que comenta sin parar no puede costar una llamada al modelo por
     // comentario. Solo se mira la primera vez (no en un reintento).
@@ -573,10 +576,13 @@ function crearAgenteComentarios(deps) {
           ?? elegirAzar(RESPALDO_PUBLICO[decision.tipo], azar)
       }
       if (publicaElegida) {
-        const r = await ig.enviarRespuestaPublica(commentId, publicaElegida)
+        // En un hilo se responde al comentario principal, mencionando a la persona para que
+        // se vea a quién va (y a ella le llega la notificación).
+        const publicaFinal = padreId && usuario ? `@${usuario} ${publicaElegida}` : publicaElegida
+        const r = await ig.enviarRespuestaPublica(padreId ?? commentId, publicaFinal)
         if (r.ok) {
           progreso.publicaOk = true
-          progreso.publica = publicaElegida
+          progreso.publica = publicaFinal
           await guardar(progreso)
         } else if (r.reintentable && !ultimoIntento) {
           await guardar(progreso)

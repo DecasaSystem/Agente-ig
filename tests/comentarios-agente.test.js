@@ -9,7 +9,7 @@ const { crearAgenteComentarios, textoSeguro, sinMenciones, ErrorReintentable, MA
 const agente = require('../index.js')
 
 function montar({ respuestaIA, fallaIA = false, ultimoDm = null, caption = '', publicacion = null, privado = null, publico = null, extra = {}, db: dbExtra = {} } = {}) {
-  const llamadas = { publicas: [], privadas: [], alertas: [], guardados: [], dms: [], ia: [], avisosEquipo: [] }
+  const llamadas = { publicas: [], publicasA: [], privadas: [], alertas: [], guardados: [], dms: [], ia: [], avisosEquipo: [] }
   const respondidos = new Set()
   const openai = {
     chat: { completions: { create: async (body) => {
@@ -27,7 +27,7 @@ function montar({ respuestaIA, fallaIA = false, ultimoDm = null, caption = '', p
     },
     enviarRespuestaPublica: async (id, texto) => {
       const r = publico ? await publico(texto) : { ok: true }
-      if (r.ok) llamadas.publicas.push(texto)
+      if (r.ok) { llamadas.publicas.push(texto); llamadas.publicasA.push(id) }
       return r
     },
     getMediaDetails: async () => ({ caption }),
@@ -172,6 +172,27 @@ test('dentro de un hilo solo se interviene si pregunta algo', async () => {
   const { a, llamadas } = montar({ respuestaIA: { tipo: 'elogio', respuesta_publica: 'Gracias 😊' } })
   await a.manejar(comentario('gracias!', { parent_id: 'P1' }))
   assert.equal(llamadas.publicas.length, 0)
+})
+
+// 2026-12-10: alguien contestó "Precio?" dentro del hilo de nuestra respuesta y Meta
+// devolvió el error 100: a una respuesta no se le puede responder, solo al comentario
+// principal. Se responde ahí, mencionando a la persona.
+test('una pregunta dentro de un hilo se responde en el comentario principal, con @usuario', async () => {
+  const { a, llamadas } = montar({
+    caption: 'Comedor Bali',
+    respuestaIA: { tipo: 'consulta', categoria: 'comedores', respuesta_publica: '¡Hola! Ya te escribimos al interno 📩', saludo_privado: '¡Hola! 😊 Te damos la bienvenida a DeCasa.' },
+  })
+  await a.manejar(comentario('Precio?', { id: 'RESPUESTA', parent_id: 'P1' }))
+  assert.deepEqual(llamadas.publicasA, ['P1'])
+  assert.match(llamadas.publicas[0], /^@cliente /)
+  assert.equal(llamadas.privadas.length, 1) // el privado sí va al comentario de la persona
+})
+
+test('un comentario normal se sigue respondiendo en sí mismo, sin mención', async () => {
+  const { a, llamadas } = montar({ respuestaIA: { tipo: 'elogio', respuesta_publica: '¡Gracias! 😊' } })
+  await a.manejar(comentario('qué lindo', { id: 'C9' }))
+  assert.deepEqual(llamadas.publicasA, ['C9'])
+  assert.doesNotMatch(llamadas.publicas[0], /^@/)
 })
 
 test('sin OpenAI: cae a las reglas de antes y responde igual', async () => {
