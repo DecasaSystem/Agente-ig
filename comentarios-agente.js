@@ -38,9 +38,9 @@ const MAX_SALUDO  = 450
 // Si ya le escribimos por un comentario hace menos de esto, no se le vuelve a dar la
 // bienvenida como si fuera nuevo ("¡Hola de nuevo!").
 const DIAS_YA_CONTACTADO = 30
-// Caption de la publicación: se pide una vez por publicación y se recuerda un rato (en una
-// publicación con muchos comentarios no hace falta preguntarle a Meta cada vez).
-const CACHE_CAPTION_MS = 60 * 60 * 1000
+// Lo que muestra una publicación (texto y foto, que pasa por visión): se mira una vez y se
+// recuerda un día; en una publicación con muchos comentarios no hace falta mirarla cada vez.
+const CACHE_PUBLICACION_MS = 24 * 60 * 60 * 1000
 
 const TIPOS = new Set(['consulta', 'elogio', 'ubicacion', 'horario', 'queja', 'ignorar'])
 
@@ -119,6 +119,23 @@ const CIERRES = [
 
 const elegirAzar = (lista, azar = Math.random) => lista[Math.floor(azar() * lista.length) % lista.length]
 
+// Muebles que el saludo de la IA podría nombrar. Solo puede nombrar los que están
+// respaldados por algo real (lo que dijo el cliente, lo que muestra la publicación o la
+// categoría que eligió el código): así no vuelve a pasar lo de las "sillas de comedor" en
+// una publicación de relojes.
+const MUEBLES = ['silla', 'sillita', 'mesa', 'sofa', 'sofacama', 'cama', 'comedor', 'reloj', 'espejo',
+  'lampara', 'colchon', 'cuna', 'escritorio', 'cajonero', 'cajonera', 'bife', 'comoda', 'puff',
+  'consola', 'estante', 'repisa', 'banca', 'camarote', 'litera', 'nochero', 'throw', 'sala',
+  'butaco', 'poltrona', 'modular', 'alcoba', 'protector']
+
+function mueblesNombrados(texto) {
+  const t = normalizar(texto)
+  return MUEBLES.filter(m => new RegExp(`\\b${m}(s|es)?\\b`).test(t))
+}
+
+// "Interesado", "bienvenida"…: no sabemos si es hombre o mujer.
+const CON_GENERO = /\b(interesad|bienvenid|encantad|querid)[oa]s?\b/
+
 function construirPromptSistema(negocio) {
   const empresa  = negocio?.nombreEmpresa ?? 'la tienda'
   const sedes    = typeof negocio?.sedesAbiertas === 'function' ? negocio.sedesAbiertas() : []
@@ -127,7 +144,7 @@ function construirPromptSistema(negocio) {
     `Eres parte del equipo de redes de ${empresa}, fábrica de muebles${ciudades ? ` con tiendas en ${ciudades}` : ''}.`,
     'Respondes los comentarios de las publicaciones de Instagram en nombre de la marca, como lo haría una persona del equipo: cálida, cercana, natural, en español de Colombia.',
     'NUNCA digas ni insinúes que eres un bot, una IA o un asistente virtual, y no te presentes con ningún nombre.',
-    'No sabes si la persona es hombre o mujer: usa frases neutras ("te damos la bienvenida", no "bienvenido" ni "bienvenida").',
+    'No sabes si la persona es hombre o mujer: usa frases neutras. Nada de "bienvenido/a", "interesado/a", "encantado/a": di "te damos la bienvenida", "qué bueno que te guste".',
     '',
     'Clasifica el comentario en UNO de estos tipos:',
     '- "consulta": pregunta o muestra interés de compra: precio, valor, "cuánto", medidas, colores, telas, materiales, disponibilidad, envíos, formas de pago, crédito, catálogo, "info", "me interesa", "lo quiero", "lo necesito", pide que le escriban.',
@@ -147,15 +164,13 @@ function construirPromptSistema(negocio) {
     '- ubicacion / horario: dile que ya le escribimos al interno con la dirección / el horario. NO escribas direcciones ni horas.',
     '- ignorar: deja "".',
     '',
-    '"saludo_privado" (para consulta, queja, ubicacion y horario; si no, ""): el inicio del primer mensaje que le llega por DM.',
-    '- consulta: salúdalo, dale la bienvenida a la tienda y menciona con naturalidad lo que le interesó (usa el texto de la publicación si el comentario no lo dice). Máximo dos frases. NO menciones el catálogo ni pongas enlaces: el sistema agrega el catálogo después de tu saludo. Sin precios ni cifras.',
+    '"saludo_privado" (para consulta, queja, ubicacion y horario; si no, ""): el inicio del primer mensaje que le llega por DM. Máximo dos frases, sin precios, cifras ni enlaces.',
+    '- consulta: salúdalo y dale la bienvenida a la tienda. Si "lo_que_le_interesa" trae algo, menciónalo con naturalidad (el sistema agrega después el catálogo de eso: no lo menciones tú). Si "lo_que_le_interesa" es null, NO nombres NINGÚN mueble ni producto, ni lo adivines por la publicación: solo saluda (el sistema le pregunta después qué le gustó).',
     '- Si "ya_le_escribimos" es true, no le des la bienvenida como si fuera nuevo: salúdalo de nuevo.',
     '- queja: salúdalo, lamenta lo ocurrido y pídele que nos cuente qué pasó y su número de pedido si lo tiene.',
     '- ubicacion / horario: solo un saludo cálido de una frase. NO escribas direcciones ni horas: el sistema las agrega después de tu saludo.',
     '',
-    '"categoria": la categoría de muebles que le interesa, copiada TAL CUAL de la lista de categorías que te paso; "" si no se puede saber. Si el comentario no la dice ("precio?"), dedúcela del texto de la publicación.',
-    '',
-    'Responde SOLO un JSON: {"tipo": "...", "categoria": "...", "respuesta_publica": "...", "saludo_privado": "..."}',
+    'Responde SOLO un JSON: {"tipo": "...", "respuesta_publica": "...", "saludo_privado": "..."}',
   ].join('\n')
 }
 
@@ -169,6 +184,13 @@ function crearAgenteComentarios(deps) {
     evento = () => {},
     // Lo de antes (index.js): se usa si la IA falla.
     respaldo = {},
+    // ¿Qué muestra la publicación? (index.js → describirPublicacion: mira la foto). Si no
+    // llega, solo se usa el texto de la publicación.
+    describirPublicacion = async (mediaId) => {
+      const d = mediaId && ig.getMediaDetails ? await ig.getMediaDetails(mediaId).catch(() => null) : null
+      return { caption: String(d?.caption ?? '').slice(0, 600), categoria: null, producto: null, descripcion: '', fuente: null }
+    },
+    nombreCategoria = () => null,
     // Lo que va en el DM de ubicación y horario. Hoy sale de negocio.json; cuando el
     // sistema de ventas tenga esa información, se cambia solo esta función.
     infoParaDm = (tipo) => tipo === 'ubicacion'
@@ -182,25 +204,42 @@ function crearAgenteComentarios(deps) {
 
   const promptSistema = construirPromptSistema(negocio)
   const RESPALDO_SALUDO = respaldoSaludo(negocio?.nombreEmpresa ?? 'nuestra tienda')
-  const captions = new Map() // mediaId -> { caption, ts }
+  const publicaciones = new Map() // mediaId -> { datos, ts }
 
-  async function captionDe(mediaId) {
-    if (!mediaId || !ig.getMediaDetails) return ''
-    const guardado = captions.get(mediaId)
-    if (guardado && ahora() - guardado.ts < CACHE_CAPTION_MS) return guardado.caption
-    const datos = await ig.getMediaDetails(mediaId).catch(() => null)
-    const caption = String(datos?.caption ?? '').slice(0, 600)
-    captions.set(mediaId, { caption, ts: ahora() })
-    if (captions.size > 300) captions.delete(captions.keys().next().value)
-    return caption
+  // Una publicación se mira una sola vez (la foto pasa por visión): con 40 comentarios en
+  // la misma publicación no se paga 40 veces.
+  async function publicacionDe(mediaId) {
+    const vacia = { caption: '', categoria: null, producto: null, descripcion: '', fuente: null }
+    if (!mediaId) return vacia
+    const guardada = publicaciones.get(mediaId)
+    if (guardada && ahora() - guardada.ts < CACHE_PUBLICACION_MS) return guardada.datos
+    const datos = { ...vacia, ...(await describirPublicacion(mediaId).catch(() => null) ?? {}) }
+    publicaciones.set(mediaId, { datos, ts: ahora() })
+    if (publicaciones.size > 300) publicaciones.delete(publicaciones.keys().next().value)
+    return datos
   }
 
-  async function decidirConIA({ texto, caption, yaLeEscribimos, esRespuestaEnHilo }) {
-    const categorias = (catalogos?.disponibles?.() ?? []).join(', ')
+  // Qué le interesa, decidido por el CÓDIGO con algo que lo respalde, en este orden:
+  //   1. lo que el cliente nombra en su comentario ("¿tienen espejos?" en un reloj → espejos);
+  //   2. lo que se ve en la foto de la publicación (producto exacto o visión);
+  //   3. lo que dice el texto de la publicación.
+  // Si nada lo respalda, null: no se adivina, se le pregunta.
+  function interesDe(texto, pub) {
+    const deTexto = t => respaldo.categoriasDeTexto?.(t) ?? []
+    const nombre = clave => nombreCategoria(clave) ?? String(clave).replace(/[_-]+/g, ' ')
+    const delComentario = deTexto(texto)[0]
+    if (delComentario) return { clave: delComentario, nombre: nombre(delComentario), producto: null, fuente: 'comentario' }
+    if (pub.categoria) return { clave: pub.categoria, nombre: nombre(pub.categoria), producto: pub.producto ?? null, fuente: pub.fuente ?? 'foto' }
+    const delCaption = deTexto(pub.caption)[0]
+    if (delCaption) return { clave: delCaption, nombre: nombre(delCaption), producto: null, fuente: 'texto de la publicación' }
+    return null
+  }
+
+  async function decidirConIA({ texto, pub, interes, yaLeEscribimos, esRespuestaEnHilo }) {
     const usuario = JSON.stringify({
       comentario: texto,
-      texto_de_la_publicacion: caption || '(sin texto)',
-      categorias_disponibles: categorias || '(ninguna)',
+      texto_de_la_publicacion: pub.caption || '(sin texto)',
+      lo_que_le_interesa: interes ? (interes.producto ? `${interes.nombre} (${interes.producto})` : interes.nombre) : null,
       ya_le_escribimos: yaLeEscribimos,
       es_respuesta_dentro_de_un_hilo: esRespuestaEnHilo,
     })
@@ -219,7 +258,6 @@ function crearAgenteComentarios(deps) {
     if (!tipo) throw new Error(`tipo inválido: ${json.tipo}`)
     return {
       tipo,
-      categoria:        String(json.categoria ?? '').trim(),
       respuestaPublica: String(json.respuesta_publica ?? '').trim(),
       saludoPrivado:    String(json.saludo_privado ?? '').trim(),
       fuente: 'ia',
@@ -232,36 +270,41 @@ function crearAgenteComentarios(deps) {
     const tipo = tipoViejo === 'catalogo' ? 'consulta'
       : tipoViejo === 'hostil' ? 'queja'
       : tipoViejo ?? 'ignorar'
-    return { tipo, categoria: '', respuestaPublica: '', saludoPrivado: '', fuente: 'reglas' }
+    return { tipo, respuestaPublica: '', saludoPrivado: '', fuente: 'reglas' }
   }
 
-  function textoPublico(decision) {
+  // Un texto de la IA solo se usa si además de ser seguro no le pone género al cliente ni
+  // nombra un mueble que nada respalda.
+  function textoValido(textoIA, max, respaldoMuebles) {
+    const t = textoSeguro(textoIA, max)
+    if (!t) return null
+    // "te damos la bienvenida" sí es neutro: se quita antes de mirar.
+    if (CON_GENERO.test(normalizar(t).replace(/\b(la|una|tu|su) bienvenida\b/g, ''))) return null
+    const permitidos = new Set(mueblesNombrados(respaldoMuebles))
+    if (mueblesNombrados(t).some(m => !permitidos.has(m))) return null
+    return t
+  }
+
+  function textoPublico(decision, respaldoMuebles) {
     const { tipo } = decision
     if (!RESPALDO_PUBLICO[tipo]) return null
-    return textoSeguro(decision.respuestaPublica, MAX_PUBLICA) ?? elegirAzar(RESPALDO_PUBLICO[tipo], azar)
+    return textoValido(decision.respuestaPublica, MAX_PUBLICA, respaldoMuebles) ?? elegirAzar(RESPALDO_PUBLICO[tipo], azar)
   }
 
-  // El catálogo: primero la categoría que dijo el modelo; si no, la que nombre el
-  // comentario y, por último, la de la publicación ("precio?" en la foto de un comedor).
-  // Ojo: catalogos.resolver solo entiende el nombre de una categoría ("comedores"), no un
-  // caption entero, por eso del texto se sacan antes las categorías que nombra.
-  function catalogoPara(decision, texto, caption) {
-    const deTexto = t => respaldo.categoriasDeTexto?.(t) ?? []
-    const intentos = [decision.categoria, ...deTexto(texto), ...deTexto(caption)].filter(Boolean)
-    for (const pedido of intentos) {
-      const c = catalogos?.resolver?.(pedido)
-      if (c?.url && c.fuente !== 'portada') return c
-    }
-    return null
+  function catalogoDe(interes) {
+    if (!interes) return null
+    const c = catalogos?.resolver?.(interes.clave) ?? catalogos?.resolver?.(interes.nombre)
+    return c?.url && c.fuente !== 'portada' ? c : null
   }
 
-  function mensajePrivado(decision, { texto, caption, yaLeEscribimos }) {
+  function mensajePrivado(decision, { interes, yaLeEscribimos, respaldoMuebles }) {
     if (decision.tipo === 'queja') {
-      return textoSeguro(decision.saludoPrivado, MAX_SALUDO) ?? elegirAzar(RESPALDO_SALUDO.queja, azar)
+      return textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles) ?? elegirAzar(RESPALDO_SALUDO.queja, azar)
     }
-    const saludo = textoSeguro(decision.saludoPrivado, MAX_SALUDO)
+    const saludo = textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles)
       ?? elegirAzar(yaLeEscribimos ? RESPALDO_SALUDO.deNuevo : RESPALDO_SALUDO.nuevo, azar)
-    const cat = catalogoPara(decision, texto, caption)
+    const cat = catalogoDe(interes)
+    const nombreCat = interes ? String(interes.nombre).toLowerCase() : ''
 
     // Ubicación y horario: los datos los pone el código, nunca el modelo. Si la
     // publicación deja ver qué mueble le gustó, se le suma ese catálogo.
@@ -269,19 +312,19 @@ function crearAgenteComentarios(deps) {
       const info = infoParaDm(decision.tipo)
       const partes = [saludo]
       if (info) partes.push(info)
-      if (cat) partes.push(`Y si quieres ir mirando, aquí está nuestro catálogo de ${String(cat.nombre ?? '').replace(/[_-]+/g, ' ').toLowerCase()} 👇\n${cat.url}`)
+      if (cat) partes.push(`Y si quieres ir mirando, aquí está nuestro catálogo de ${nombreCat} 👇\n${cat.url}`)
       partes.push('¿Te podemos ayudar con algo más? 😊')
       return partes.join('\n\n')
     }
     if (cat) {
-      const nombre = String(cat.nombre ?? '').replace(/[_-]+/g, ' ').trim().toLowerCase()
-      return `${saludo}\n\nTe comparto nuestro catálogo${nombre ? ` de ${nombre}` : ''} 👇\n${cat.url}\n\n${elegirAzar(CIERRES, azar)}`
+      return `${saludo}\n\nTe comparto nuestro catálogo de ${nombreCat} 👇\n${cat.url}\n\n${elegirAzar(CIERRES, azar)}`
     }
-    const portada = catalogos?.resolver?.('todos')
-    if (portada?.url) {
-      return `${saludo}\n\nTe comparto nuestros catálogos para que los mires con calma 👇\n${portada.url}\n\n¿Qué mueble estás buscando? Cuéntanos y con gusto te ayudamos 😊`
+    // Sin catálogo que lo respalde no se manda uno cualquiera: se le pregunta, y la
+    // conversación sigue (con el equipo).
+    if (interes) {
+      return `${saludo}\n\nCuéntanos qué te gustó de ${nombreCat} y con gusto te compartimos fotos, medidas y todos los detalles 😊`
     }
-    return `${saludo}\n\n¿Qué mueble estás buscando? Cuéntanos y con gusto te compartimos lo que tenemos 😊`
+    return `${saludo}\n\n¿Qué fue lo que más te gustó de la publicación? Cuéntanos y con gusto te compartimos fotos, medidas y todos los detalles 😊`
   }
 
   async function manejar(value) {
@@ -312,19 +355,24 @@ function crearAgenteComentarios(deps) {
     // reentrega el evento). Se marca antes de gastar en el modelo.
     if (!(await db.registrarComentario(commentId))) return { accion: 'nada', motivo: 'ya respondido' }
 
-    const [caption, ultimoDm] = await Promise.all([
-      captionDe(mediaId),
+    const [pub, ultimoDm] = await Promise.all([
+      publicacionDe(mediaId),
       usuarioId ? db.getUltimoDmComentario(usuarioId).catch(() => null) : null,
     ])
     const yaLeEscribimos = !!ultimoDm && ahora() - new Date(ultimoDm).getTime() < DIAS_YA_CONTACTADO * 86400000
+    const interes = interesDe(texto, pub)
+    // Lo único que la IA puede nombrar: lo que dijo el cliente, lo que muestra la
+    // publicación y lo que eligió el código.
+    const respaldoMuebles = [texto, pub.caption, pub.descripcion, pub.producto, interes?.nombre].filter(Boolean).join(' ')
 
     let decision
     try {
-      decision = await decidirConIA({ texto, caption, yaLeEscribimos, esRespuestaEnHilo: enHilo })
+      decision = await decidirConIA({ texto, pub, interes, yaLeEscribimos, esRespuestaEnHilo: enHilo })
     } catch (e) {
       log.warn?.('[comentario] la IA no respondió, se usan las reglas:', e.message)
       decision = decidirPorReglas(texto)
     }
+    decision.interes = interes
 
     // Dentro de un hilo (alguien le contesta a otro, o a nuestra respuesta) solo se
     // interviene si pregunta algo: agradecerle cada "gracias" sería una cadena sin fin.
@@ -339,7 +387,7 @@ function crearAgenteComentarios(deps) {
 
     const resultado = { accion: 'respondido', decision, publica: null, privada: null }
 
-    const publica = textoPublico(decision)
+    const publica = textoPublico(decision, respaldoMuebles)
     if (publica) {
       const ok = await ig.replyToComment(commentId, publica)
       resultado.publica = ok ? publica : null
@@ -347,7 +395,8 @@ function crearAgenteComentarios(deps) {
     }
 
     if (CON_DM.has(decision.tipo)) {
-      const privada = mensajePrivado(decision, { texto, caption, yaLeEscribimos })
+      const privada = mensajePrivado(decision, { interes, yaLeEscribimos, respaldoMuebles })
+      log.log?.(`[comentario] le interesa: ${interes ? `${interes.clave} (por ${interes.fuente})` : 'no se sabe → se le pregunta'} · ${commentId}`)
       // Se anota como enviado por la IA para que su eco no se lea como un asesor escribiendo.
       if (usuarioId) registrarEnviadoPorIA(usuarioId, privada)
       const ok = await ig.sendPrivateReplyToComment(commentId, privada)
@@ -355,18 +404,20 @@ function crearAgenteComentarios(deps) {
       log.log?.(`[comentario] privado ${ok ? 'enviado' : 'FALLÓ'} · ${commentId}`)
       if (ok && usuarioId) {
         await db.registrarDmComentario(usuarioId).catch(() => {})
-        // Queda en el historial del cliente: si algún día se enciende la conversación
-        // completa, Elena sabe por dónde llegó y qué se le mandó.
-        const publicacion = caption ? ` "${caption.replace(/\s+/g, ' ').slice(0, 80)}"` : ''
+        // Queda en el historial del cliente: la tarjeta de Redes lo muestra y, si algún día
+        // se enciende la conversación completa, Elena sabe por dónde llegó.
+        const queEra = pub.producto || pub.caption.replace(/\s+/g, ' ').slice(0, 80) || (interes?.nombre ?? '')
+        const publicacion = queEra ? ` "${queEra}"` : ''
         await db.guardarMensaje(usuarioId, 'user', `[Comentó en la publicación${publicacion}] ${texto}`).catch(() => {})
         await db.guardarMensaje(usuarioId, 'assistant', privada).catch(() => {})
-        evento(usuarioId, 'comentario_a_dm', { tipo: decision.tipo, categoria: decision.categoria || null })
+        evento(usuarioId, 'comentario_a_dm', { tipo: decision.tipo, categoria: interes?.clave ?? null })
       }
     }
     return resultado
   }
 
   return { manejar }
+
 }
 
-module.exports = { crearAgenteComentarios, textoSeguro, sinMenciones, construirPromptSistema }
+module.exports = { crearAgenteComentarios, textoSeguro, sinMenciones, construirPromptSistema, mueblesNombrados }

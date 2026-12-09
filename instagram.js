@@ -244,6 +244,30 @@ async function getMediaDetails(mediaId) {
   }
 }
 
+// Primera foto de un carrusel: en un CAROUSEL_ALBUM la publicación no siempre trae
+// media_url propia, la traen sus elementos. Devuelve la URL o null.
+async function getPrimeraImagenCarrusel(mediaId) {
+  try {
+    const { data } = await axios.get(`${BASE}/${mediaId}/children`, {
+      params: { fields: 'media_type,media_url,thumbnail_url', access_token: TOKEN() },
+      timeout: 10000,
+    })
+    const hijo = (data?.data ?? [])[0]
+    if (!hijo) return null
+    return hijo.media_type === 'VIDEO' ? (hijo.thumbnail_url ?? null) : (hijo.media_url ?? hijo.thumbnail_url ?? null)
+  } catch (e) {
+    console.warn('[IG] no se pudo leer el carrusel:', e.response?.data?.error?.message ?? e.message)
+    return null
+  }
+}
+
+// Descarga una imagen de la CDN de Instagram (media_url / thumbnail_url, que ya vienen
+// firmadas). Sin el token en la cabecera: no hace falta y no debe viajar a otro host.
+async function descargarImagenPublica(url) {
+  const r = await axios.get(url, { responseType: 'arraybuffer', timeout: 15000, maxContentLength: 8 * 1024 * 1024 })
+  return { buffer: Buffer.from(r.data), contentType: r.headers['content-type'] ?? 'image/jpeg' }
+}
+
 // Nuestras historias publicadas ahora (solo duran 24 h). Las archiva index.js
 // (archivarHistorias) para poder responder cuando un cliente contesta una ya vencida.
 // Lanza si la API falla: quien llama decide si avisar.
@@ -259,7 +283,7 @@ async function getHistoriasActivas() {
 
 module.exports = {
   sendTextMessage, sendImageMessage, sendTypingOn, getUserInfo,
-  downloadMediaToBuffer, getMediaDetails, getHistoriasActivas, expiracionToken,
+  downloadMediaToBuffer, getMediaDetails, getPrimeraImagenCarrusel, descargarImagenPublica, getHistoriasActivas, expiracionToken,
   renovarToken, usarToken,
   sendQuickReplies, sendCarousel, sendPrivateReplyToComment, replyToComment,
 }

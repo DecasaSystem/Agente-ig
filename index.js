@@ -2856,6 +2856,54 @@ function respuestaPublicaComentario(tipo) {
   }
 }
 
+// ¿Qué muestra una publicación nuestra? Para que la respuesta a "precio?" sepa de qué
+// mueble hablan aunque el texto de la publicación no lo diga (caso real del 2026-12-09:
+// publicación de relojes sin texto útil → la IA adivinó "sillas de comedor"). Se mira la
+// FOTO (o la portada del video, o la primera del carrusel):
+//   1. ¿Es la foto de un producto nuestro? (dHash contra el catálogo) → producto exacto.
+//   2. Si no, visión con la lista CERRADA de categorías del inventario.
+// Devuelve { caption, categoria (clave) | null, producto | null, descripcion, fuente }.
+// Nunca lanza: sin foto o con error, queda solo el texto.
+async function describirPublicacion(mediaId) {
+  const vacia = { caption: '', categoria: null, producto: null, descripcion: '', fuente: null }
+  if (!mediaId) return vacia
+  const d = await ig.getMediaDetails(mediaId).catch(() => null)
+  const caption = String(d?.caption ?? '').slice(0, 600)
+  const res = { ...vacia, caption }
+  try {
+    let url = d?.media_type === 'VIDEO' ? (d.thumbnail_url ?? null) : (d?.media_url ?? d?.thumbnail_url ?? null)
+    if (!url && d?.media_type === 'CAROUSEL_ALBUM') url = await ig.getPrimeraImagenCarrusel(mediaId)
+    if (!url) return res
+    const { buffer, contentType } = await ig.descargarImagenPublica(url)
+
+    const nombre = await identificarProductoPorImagen(buffer)
+    const prod = nombre ? inventario.find(p => p.nombre === nombre) : null
+    if (prod?.subcategoria) {
+      return { ...res, categoria: prod.subcategoria, producto: prod.nombre, fuente: 'foto del catálogo' }
+    }
+
+    const claves = [...new Set(inventario.map(p => p.subcategoria).filter(Boolean))]
+    if (!claves.length) return res
+    const clasif = await visionCatalogo.clasificarImagen(
+      openai,
+      { base64: buffer.toString('base64'), mime: String(contentType).split(';')[0] || 'image/jpeg' },
+      claves.map(clave => ({ clave, nombre: NOMBRES_CATEGORIA[clave] ?? clave })),
+    )
+    if (!clasif) return res
+    if (clasif.texto_visible) {
+      const p = buscarProductoExacto(clasif.texto_visible)
+      if (p?.subcategoria) return { ...res, categoria: p.subcategoria, producto: p.nombre, descripcion: clasif.descripcion, fuente: 'nombre en la foto' }
+    }
+    if (clasif.es_mueble && clasif.categorias.length) {
+      return { ...res, categoria: clasif.categorias[0], descripcion: clasif.descripcion, fuente: 'visión' }
+    }
+    return { ...res, descripcion: clasif.descripcion }
+  } catch (e) {
+    console.warn('[comentario] no se pudo mirar la foto de la publicación:', e.message)
+    return res
+  }
+}
+
 // Modo solo comentarios (comentarios-agente.js). Lo de arriba (reglas y textos fijos) se
 // le pasa como respaldo por si la IA no responde, y es lo que sigue usando IG_MODO=completo.
 const agenteComentarios = crearAgenteComentarios({
@@ -2867,6 +2915,8 @@ const agenteComentarios = crearAgenteComentarios({
   registrarEnviadoPorIA,
   evento,
   respaldo: { clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, categoriasDeTexto },
+  describirPublicacion,
+  nombreCategoria: clave => NOMBRES_CATEGORIA[clave] ?? null,
 })
 
 // Modo solo comentarios: el cliente escribió por DM. Elena no contesta; se guarda lo que
@@ -2975,21 +3025,40 @@ async function manejarComentario(value) {
 // específico primero ("sofá cama" antes que "sofá"). Lo usa también comentarios-agente.js
 // cuando la IA no dice la categoría.
 const CATEGORIAS_POR_PALABRA = [
-    ['sofas_camas',      /sofa\s*cama|sofacama/],
-    ['sofas_modulares',  /modular/],
-    ['sofas',            /sofa|sala/],
-    ['camas',            /cama|alcoba|dormitorio/],
-    ['colchones',        /colchon/],
-    ['bases_comedores',  /comedor|base|mesa\s+de\s+comedor/],
-    ['sillas_comedor',   /silla.*comedor|comedor.*silla/],
-    ['sillas_barra',     /barra|bar\b/],
-    ['sillas_auxiliares',/silla/],
-    ['mesas_centro',     /mesa\s*de\s*centro|centro/],
-    ['mesas_noche',      /mesa\s*de\s*noche|nochero/],
-    ['mesas_tv',         /tv|televisor|rack/],
-    ['mesas_auxiliares', /mesa/],
-    ['escritorios',      /escritorio|estudio|oficina/],
-    ['cajoneros_bifes',  /cajonera|cajonero|bife|comoda/],
+  // Con límites de palabra: antes "/base/" o "/centro/" sueltos casaban con "basado" o
+  // "centro comercial", y no estaban relojes, espejos ni lámparas (caso real del
+  // 2026-12-09: comentario en una publicación de relojes → catálogo de sillas de comedor).
+  // Lo más específico va primero: "pie de cama" antes que "cama", "silla de comedor"
+  // antes que "comedor", "mesa de noche" antes que "mesa".
+  ['protectores_colchon', /\bprotector(es)?\b/],
+  ['sofas_camas',      /\bsofa\s*-?\s*camas?\b|\bsofacamas?\b/],
+  ['sofas_modulares',  /\bmodular(es)?\b/],
+  ['sofas',            /\bsofas?\b|\bsalas?\b/],
+  ['throw',            /\bthrows?\b|\bpies?\s+de\s+cama\b|\btruf\b/],
+  ['camas_kids',       /\bcamas?\s+(kids|infantil(es)?|para\s+ninos?)\b/],
+  ['camarotes',        /\bcamarotes?\b|\bliteras?\b/],
+  ['cunas',            /\bcunas?\b/],
+  ['camas',            /\bcamas?\b|\balcobas?\b|\bdormitorios?\b/],
+  ['colchones',        /\bcolchon(es)?\b/],
+  ['sillas_comedor',   /\bsillas?\s+(de\s+|del\s+|para\s+(el\s+)?)?comedor(es)?\b/],
+  ['bases_comedores',  /\bcomedor(es)?\b|\bmesas?\s+de\s+comedor\b/],
+  ['mesas_barra',      /\bmesas?\s+de\s+barra\b/],
+  ['sillas_barra',     /\bbarra\b|\bbar\b|\bbutacos?\b/],
+  ['sillitas',         /\bsillitas?\b/],
+  ['sillas_auxiliares',/\bsillas?\b|\bpoltronas?\b/],
+  ['mesas_centro',     /\bmesas?\s+de\s+centro\b/],
+  ['mesas_noche',      /\bmesas?\s+de\s+noche\b|\bnocheros?\b/],
+  ['mesas_tv',         /\bmesas?\s+(de\s+|para\s+)?(tv|televisor)\b|\brack\b/],
+  ['mesas_auxiliares', /\bmesas?\b/],
+  ['escritorios',      /\bescritorios?\b/],
+  ['cajoneros_bifes',  /\bcajoner[oa]s?\b|\bbifes?\b|\bcomodas?\b/],
+  ['relojes',          /\brelo(j|jes)\b/],
+  ['espejos',          /\bespejos?\b/],
+  ['lamparas',         /\blamparas?\b/],
+  ['puff',             /\bpuffs?\b|\bpoufs?\b/],
+  ['consolas',         /\bconsolas?\b/],
+  ['estantes',         /\bestantes?\b|\brepisas?\b/],
+  ['bancas',           /\bbancas?\b/],
 ]
 
 function categoriasDeTexto(texto) {
@@ -3220,7 +3289,7 @@ module.exports = {
   ejecutarTool,
   clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, mensajePrivadoCatalogo,
   manejarComentario,
-  agenteComentarios, anotarDmParaElEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
+  agenteComentarios, anotarDmParaElEquipo, describirPublicacion, avisarAlEquipo, IG_MODO, categoriasDeTexto,
   _avisosAlEquipo: avisosAlEquipo,
   identificarProductoPorCaption, buscarProductoExacto,
   // Variantes de precio (un producto con varias medidas que valen distinto)
