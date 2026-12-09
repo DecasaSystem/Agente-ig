@@ -37,9 +37,21 @@ const log = require('./log')
 const { conReintentos } = reintentos
 const visionCatalogo = require('./vision-catalogo')
 const fotosProducto = require('./fotos-producto')
+const { crearAgenteComentarios } = require('./comentarios-agente')
 
 const app  = express()
 const PORT = process.env.PORT ?? 3001
+
+// ── Modo de trabajo ───────────────────────────────────────────────────────────
+// Decisión del dueño (2026-12-09): por ahora el agente SOLO atiende comentarios. Responde
+// el comentario, le escribe al interno al que pregunta (saludo + catálogo) y se calla: los
+// DM los contesta el equipo, sin que el cliente note el cambio. Ver comentarios-agente.js.
+//   IG_MODO=comentarios (por defecto) → solo comentarios
+//   IG_MODO=completo                  → Elena conversa también por DM (todo lo de antes)
+// La conversación por DM no se borró: sigue aquí completa y se enciende con la variable.
+const IG_MODO = String(process.env.IG_MODO ?? 'comentarios').trim().toLowerCase() === 'completo'
+  ? 'completo' : 'comentarios'
+const SOLO_COMENTARIOS = IG_MODO === 'comentarios'
 
 // Registro de eventos para métricas, fire-and-forget: nunca debe romper el flujo ni
 // hacer esperar al cliente.
@@ -2684,7 +2696,8 @@ async function procesarEventos(body) {
     // Comentarios en publicaciones (requiere suscripción al campo 'comments' del webhook).
     for (const change of entry.changes ?? []) {
       if (change.field === 'comments') {
-        await manejarComentario(change.value).catch(e => console.error('[comentario] error:', e.message))
+        const manejar = SOLO_COMENTARIOS ? v => agenteComentarios.manejar(v) : manejarComentario
+        await manejar(change.value).catch(e => console.error('[comentario] error:', e.message))
       }
     }
 
@@ -2753,6 +2766,14 @@ async function procesarEventos(body) {
       // Un mensaje no soportado sin texto ni adjunto igual se procesa (para avisarle al
       // cliente que no vimos su foto), así que no se descarta por venir "vacío".
       if (texto === null && !adjuntos?.length && !storyReply && !noSoportado) continue
+
+      // Modo solo comentarios: el DM lo contesta el equipo. Elena no responde, solo deja
+      // anotado lo que escribió el cliente (para el contexto si algún día vuelve a
+      // conversar) y cuenta la conversación para la vigilancia.
+      if (SOLO_COMENTARIOS) {
+        await anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSoportado })
+        continue
+      }
 
       recibirMensaje(psid, texto, adjuntos, storyReply, storyUrl, storyId, noSoportado, respondeA)
     }
@@ -2835,6 +2856,36 @@ function respuestaPublicaComentario(tipo) {
   }
 }
 
+// Modo solo comentarios (comentarios-agente.js). Lo de arriba (reglas y textos fijos) se
+// le pasa como respaldo por si la IA no responde, y es lo que sigue usando IG_MODO=completo.
+const agenteComentarios = crearAgenteComentarios({
+  openai,
+  modelo: process.env.OPENAI_MODEL_COMENTARIOS || process.env.OPENAI_MODEL_RAPIDO || 'gpt-4o-mini',
+  ig, db, catalogos, negocio, alertar,
+  log: console,
+  cuentaPropiaId: () => process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID,
+  registrarEnviadoPorIA,
+  evento,
+  respaldo: { clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, categoriasDeTexto },
+})
+
+async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSoportado }) {
+  try {
+    const tipos = (adjuntos ?? []).map(a => a.type).filter(Boolean)
+    const contenido = texto?.trim()
+      || (tipos.length ? `[el cliente envió: ${tipos.join(', ')}]` : null)
+      || (storyReply ? '[el cliente respondió a una historia]' : null)
+      || (noSoportado ? '[el cliente envió algo que Instagram no deja ver]' : null)
+    if (!contenido) return
+    const previo = await db.getHistorial(psid, 1)
+    if (!previo.length) evento(psid, 'conversacion')
+    await db.guardarMensaje(psid, 'user', contenido)
+    log.info('dm_para_el_equipo', { cliente: psid })
+  } catch (e) {
+    console.warn('[dm] no se pudo anotar el mensaje:', e.message)
+  }
+}
+
 async function manejarComentario(value) {
   const commentId = value?.id
   const texto     = value?.text ?? ''
@@ -2874,9 +2925,10 @@ async function manejarComentario(value) {
 // Arma el DM del catálogo. Si en el comentario se adivina la categoría ("catálogo de
 // sofás") se manda ese enlace; si no, se le pregunta cuál quiere en vez de soltarle los
 // quince.
-function mensajePrivadoCatalogo(texto) {
-  const t = normalize(texto)
-  const porCategoria = [
+// Categorías que nombra un texto (comentario o caption), en orden de prioridad: lo más
+// específico primero ("sofá cama" antes que "sofá"). Lo usa también comentarios-agente.js
+// cuando la IA no dice la categoría.
+const CATEGORIAS_POR_PALABRA = [
     ['sofas_camas',      /sofa\s*cama|sofacama/],
     ['sofas_modulares',  /modular/],
     ['sofas',            /sofa|sala/],
@@ -2892,10 +2944,17 @@ function mensajePrivadoCatalogo(texto) {
     ['mesas_auxiliares', /mesa/],
     ['escritorios',      /escritorio|estudio|oficina/],
     ['cajoneros_bifes',  /cajonera|cajonero|bife|comoda/],
-  ]
-  for (const [clave, re] of porCategoria) {
+]
+
+function categoriasDeTexto(texto) {
+  const t = normalize(texto)
+  return CATEGORIAS_POR_PALABRA.filter(([, re]) => re.test(t)).map(([clave]) => clave)
+}
+
+function mensajePrivadoCatalogo(texto) {
+  for (const clave of categoriasDeTexto(texto)) {
     // Misma búsqueda que la herramienta: PDF, catálogo visual o la página del inventario.
-    const encontrado = re.test(t) ? catalogos.resolver(clave) : null
+    const encontrado = catalogos.resolver(clave)
     if (encontrado) {
       return `¡Hola! 😊 Aquí tienes nuestro catálogo:\n${encontrado.url}\n\n¿Hay algún mueble que te haya gustado? Con gusto te ayudo 🛋️`
     }
@@ -3089,7 +3148,10 @@ async function startServer() {
 
   // Seguimientos: recordatorios de cita y carrito abandonado. Solo dentro de la ventana de
   // 24 h de Instagram y nunca por encima de un asesor humano (ver core/seguimientos.js).
-  seguimientos.iniciarWorker(depsSeguimientos(), 10)
+  // En modo solo comentarios no: los DM son del equipo y un recordatorio automático se
+  // metería en medio de su conversación.
+  if (!SOLO_COMENTARIOS) seguimientos.iniciarWorker(depsSeguimientos(), 10)
+  console.log(`[server] modo: ${IG_MODO}${SOLO_COMENTARIOS ? ' (Elena responde comentarios; los DM los atiende el equipo)' : ''}`)
 
   app.listen(PORT, () => {
     console.log(`[server] Instagram Agent corriendo en puerto ${PORT}`)
@@ -3112,6 +3174,7 @@ module.exports = {
   ejecutarTool,
   clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, mensajePrivadoCatalogo,
   manejarComentario,
+  agenteComentarios, anotarDmParaElEquipo, IG_MODO, categoriasDeTexto,
   identificarProductoPorCaption, buscarProductoExacto,
   // Variantes de precio (un producto con varias medidas que valen distinto)
   infoPrecioVariantes, precioMinimo, encontrarVariante, formatProducto, etiquetaPrecio,

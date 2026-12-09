@@ -88,6 +88,19 @@ const MIGRACIONES = [
       renovado   DATETIME DEFAULT CURRENT_TIMESTAMP
     )`,
   },
+  // A quién ya le escribimos por privado a raíz de un comentario (modo "solo comentarios",
+  // 2026-12-09). Si la misma persona comenta en otra publicación al poco tiempo, no se le da
+  // la bienvenida otra vez como si fuera nueva. usuario_id = el id de Instagram del que
+  // comentó (el mismo con que llega después al DM).
+  {
+    id: 'ig-2026-12-09-comentarios-dm',
+    descripcion: 'tabla ig_comentarios_dm: a quién se le escribió al interno por un comentario',
+    sql: `CREATE TABLE IF NOT EXISTS ig_comentarios_dm (
+      usuario_id VARCHAR(64) PRIMARY KEY,
+      ultimo     DATETIME NOT NULL,
+      veces      INT DEFAULT 1
+    )`,
+  },
 ]
 
 async function runMigrations() {
@@ -1226,6 +1239,20 @@ async function registrarComentario(commentId) {
   }
 }
 
+// Cuándo se le escribió por última vez al interno a raíz de un comentario (o null).
+async function getUltimoDmComentario(usuarioId) {
+  const [rows] = await pool.query('SELECT ultimo FROM ig_comentarios_dm WHERE usuario_id = ?', [usuarioId])
+  return rows[0]?.ultimo ?? null
+}
+
+async function registrarDmComentario(usuarioId) {
+  await pool.query(
+    `INSERT INTO ig_comentarios_dm (usuario_id, ultimo) VALUES (?, NOW())
+     ON DUPLICATE KEY UPDATE ultimo = NOW(), veces = veces + 1`,
+    [usuarioId]
+  )
+}
+
 // Últimas citas del cliente, para que la IA pueda responder "¿a qué hora quedó mi
 // visita?" aunque el historial de conversación ya se haya limpiado por inactividad.
 async function getCitasRecientes(psid, limite = 3) {
@@ -1342,6 +1369,8 @@ module.exports = {
   contarConversacionesRecientes,
   contarNotificacionesAtascadas,
   registrarComentario,
+  getUltimoDmComentario,
+  registrarDmComentario,
   registrarEvento,
   getMetricas,
   encolarNotificacion,
