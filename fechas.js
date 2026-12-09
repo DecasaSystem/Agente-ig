@@ -49,6 +49,21 @@ function iso(fecha) {
   return `${fecha.getUTCFullYear()}-${String(fecha.getUTCMonth() + 1).padStart(2, '0')}-${String(fecha.getUTCDate()).padStart(2, '0')}`;
 }
 
+// "08:00" → "8am", "12:30" → "12:30pm" (días especiales del sistema de ventas).
+function horaCortaDe(hhmm) {
+  const m = String(hhmm ?? '').match(/^(\d{1,2})(?::(\d{2}))?$/);
+  if (!m) return String(hhmm ?? '');
+  const h = parseInt(m[1]);
+  const mm = m[2] && m[2] !== '00' ? `:${m[2]}` : '';
+  return `${h % 12 === 0 ? 12 : h % 12}${mm}${h >= 12 ? 'pm' : 'am'}`;
+}
+
+// Un día especial en palabras para el modelo: "CERRADO: Navidad" / "HORARIO ESPECIAL 8am-12pm: Nochebuena".
+function describirEspecial(e) {
+  const como = e.cerrado ? 'CERRADO' : `HORARIO ESPECIAL ${horaCortaDe(e.abre)}-${horaCortaDe(e.cierra)}`;
+  return `${como}${e.nota ? `: ${e.nota}` : ''}`;
+}
+
 function sumarDias(fecha, n) {
   return new Date(fecha.getTime() + n * 86400000);
 }
@@ -117,17 +132,22 @@ function festivo(fecha) {
 
 // Bloque para el system prompt: la fecha de hoy y los próximos días con su nombre, para
 // que "el miércoles" o "el sábado" se resuelvan mirando una tabla y no calculando. Los
-// festivos van marcados para que no los proponga.
-function bloqueFechaParaPrompt(instante = new Date(), { cerradoEnFestivos = true } = {}) {
+// festivos van marcados para que no los proponga, y también los días especiales que el
+// supervisor cargue en el sistema de ventas (`diaEspecial(fecha)`, de negocio.js). Este
+// bloque ya cambia una vez al día, así que no rompe la caché más de lo que ya lo hacía.
+function bloqueFechaParaPrompt(instante = new Date(), { cerradoEnFestivos = true, diaEspecial = () => null } = {}) {
   const h = hoy(instante);
   const proximos = [];
   for (let i = 1; i <= 8; i++) {
     const dia = sumarDias(h, i);
     const fest = cerradoEnFestivos ? festivo(dia) : null;
-    proximos.push(fest ? `${textoLargo(dia)} (FESTIVO: ${fest}, cerrado)` : textoLargo(dia));
+    const esp = fest ? null : diaEspecial(dia);
+    proximos.push(fest ? `${textoLargo(dia)} (FESTIVO: ${fest}, cerrado)`
+      : esp ? `${textoLargo(dia)} (${describirEspecial(esp)})` : textoLargo(dia));
   }
   const hoyFestivo = cerradoEnFestivos ? festivo(h) : null;
-  return `FECHA ACTUAL: Hoy es ${textoLargo(h)}${hoyFestivo ? ` (festivo: ${hoyFestivo}, las tiendas están cerradas)` : ''} (hora de Colombia).\n` +
+  const hoyEspecial = hoyFestivo ? null : diaEspecial(h);
+  return `FECHA ACTUAL: Hoy es ${textoLargo(h)}${hoyFestivo ? ` (festivo: ${hoyFestivo}, las tiendas están cerradas)` : ''}${hoyEspecial ? ` (hoy: ${describirEspecial(hoyEspecial)})` : ''} (hora de Colombia).\n` +
          `Próximos días: ${proximos.join(' · ')}.\n` +
          `Usa esta lista para resolver "el miércoles", "el sábado", "mañana", "la otra semana": la fecha que propongas al cliente debe estar en la lista o ser posterior, con el día de la semana que aparece aquí. Nunca agendes una fecha pasada${cerradoEnFestivos ? ' ni un festivo' : ''}.`;
 }
@@ -193,7 +213,9 @@ const HORARIO_DEFECTO = {
   sabado: { desde: 8, ultima: 11, cierra: '12pm' },
 };
 
-function validarFechaHoraCita(dia, hora, { referencia = hoy(), horario = HORARIO_DEFECTO, cerradoEnFestivos = true } = {}) {
+// `diaEspecial(fecha)` (opcional): el día especial de esa fecha y esa sede, del sistema de
+// ventas. Cerrado → se rechaza; con otro horario → se valida contra ese.
+function validarFechaHoraCita(dia, hora, { referencia = hoy(), horario = HORARIO_DEFECTO, cerradoEnFestivos = true, diaEspecial = () => null } = {}) {
   const f = parsearFechaCita(dia, referencia);
   if (!f) {
     return { ok: false, error: `No entendí la fecha "${dia}". Pídele al cliente el día completo (día de la semana, número, mes y año) y vuelve a llamar agendar_cita.` };
@@ -214,6 +236,10 @@ function validarFechaHoraCita(dia, hora, { referencia = hoy(), horario = HORARIO
   if (!f.coherente) {
     return { ok: false, error: `El ${f.iso} NO es ${f.diaDicho}: es ${f.diaSemana}. Confirma con el cliente si quiere el ${f.texto} u otro día, y vuelve a llamar agendar_cita con la fecha correcta.` };
   }
+  const especial = diaEspecial(f.fecha);
+  if (especial?.cerrado) {
+    return { ok: false, error: `El ${f.texto} la tienda está cerrada${especial.nota ? ` (${especial.nota})` : ''}. Ofrécele otro día.` };
+  }
 
   const hm = String(hora ?? '').trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?$/i);
   if (!hm) {
@@ -228,9 +254,18 @@ function validarFechaHoraCita(dia, hora, { referencia = hoy(), horario = HORARIO
   if (!sufijo && h >= 1 && h <= 5) h += 12;
 
   const esSabado = f.fecha.getUTCDay() === 6;
-  const rango = esSabado ? horario.sabado : horario.semana;
+  let rango = esSabado ? horario.sabado : horario.semana;
+  if (especial?.abre && especial?.cierra) {
+    // Horario especial: la última cita, una hora antes del cierre (en hora entera).
+    const [ah] = especial.abre.split(':').map(Number);
+    const [ch, cm] = especial.cierra.split(':').map(Number);
+    rango = { desde: ah, ultima: Math.max(ah, Math.floor((ch * 60 + cm - 60) / 60)), cierra: horaCortaDe(especial.cierra), especial: true };
+  }
   if (h < rango.desde || h > rango.ultima || (h === rango.ultima && min > 0) || min < 0 || min > 59) {
-    const ultima = rango.ultima > 12 ? `${rango.ultima - 12}:00 pm` : `${rango.ultima}:00 am`;
+    const ultima = rango.ultima > 12 ? `${rango.ultima - 12}:00 pm` : `${rango.ultima === 12 ? '12:00 pm' : `${rango.ultima}:00 am`}`;
+    if (rango.especial) {
+      return { ok: false, error: `Hora fuera de horario. El ${f.texto} hay horario especial${especial.nota ? ` (${especial.nota})` : ''}: de ${horaCortaDe(especial.abre)} a ${rango.cierra} (última cita ${ultima}). Pídele al cliente otra hora dentro de ese rango.` };
+    }
     const txt = esSabado
       ? `Sábado atendemos de ${rango.desde}am a ${rango.cierra ?? '12pm'} (última cita ${ultima}).`
       : `De lunes a viernes atendemos de ${rango.desde}am a ${rango.cierra ?? '4:35pm'} (última cita ${ultima}).`;

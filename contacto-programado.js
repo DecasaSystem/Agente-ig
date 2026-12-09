@@ -59,7 +59,11 @@ function programarContacto(negocio, dia, hora, { ahora = new Date(), herramienta
 
   const minutos = parsearHora(hora);
   if (minutos == null) return { ok: false, error: 'No entendí la hora. Pídesela al cliente (ej. "11:00" o "3:30 pm") y vuelve a llamar.' };
-  const rango = f.fecha.getUTCDay() === 6 ? horario.sabado : horario.semana;
+  // Días especiales de Gestión (sistema de ventas): cerrado, o con otro horario.
+  const especial = typeof negocio.diaEspecial === 'function' ? negocio.diaEspecial(f.fecha) : null;
+  if (especial?.cerrado) return { ok: false, error: `El ${f.texto} no atendemos${especial.nota ? ` (${especial.nota})` : ''}. Ofrécele otro día (${negocio.horarioTexto}).` };
+  if (f.fecha.getUTCDay() === 6 && horario.sabadoCerrado && !especial) return { ok: false, error: `Los sábados no atendemos. Ofrécele otro día (${negocio.horarioTexto}).` };
+  const rango = especial?.abre ? especial : (f.fecha.getUTCDay() === 6 ? horario.sabado : horario.semana);
   const desde = aMinutos(rango?.abre);
   const hasta = aMinutos(rango?.cierra) - (negocio.margenCierreTransferenciaMin ?? 20);
   if (!(minutos >= desde && minutos <= hasta)) {

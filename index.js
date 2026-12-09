@@ -28,6 +28,7 @@ const promociones = require('./promociones')
 const horario = require('./horario')
 const { construirSystemPrompt } = require('./prompt')
 const vigilancia = require('./vigilancia')
+const sedesHorario = require('./sedes-horario')
 const seguimientos = require('./seguimientos')
 const memoria = require('./memoria')
 const contacto = require('./contacto')
@@ -827,7 +828,7 @@ async function runAgentLoop(psid, mensajeUsuario, imageBase64 = null, userInfo =
     // la fecha iba dentro del prompt, así que el prefijo cambiaba cada día y el caché no
     // llegaba a usarse.
     { role: 'system', content: buildSystemPrompt() },
-    { role: 'system', content: fechas.bloqueFechaParaPrompt(new Date(), { cerradoEnFestivos: negocio.cerradoEnFestivos }) },
+    { role: 'system', content: fechas.bloqueFechaParaPrompt(new Date(), { cerradoEnFestivos: negocio.cerradoEnFestivos, diaEspecial: f => negocio.diaEspecial(f) }) },
     // Contexto efímero (p.ej. los productos recién mostrados) — no se guarda en el
     // historial, solo ayuda a resolver referencias en este turno.
     ...(contextoPerfil ? [{ role: 'system', content: contextoPerfil }] : []),
@@ -1469,7 +1470,7 @@ async function ejecutarTool(psid, nombre, args, userInfo) {
       // no sea domingo y que el día de la semana que dijo el modelo coincida con la fecha.
       // Antes bastaba con que apareciera la palabra "martes" en el texto, y el asesor
       // recibía citas como "martes 3 de junio de 2026" (que es miércoles).
-      const val = fechas.validarFechaHoraCita(args.dia, args.hora, { horario: negocio.horarioCitas, cerradoEnFestivos: negocio.cerradoEnFestivos })
+      const val = fechas.validarFechaHoraCita(args.dia, args.hora, { horario: negocio.horarioCitasDe(args.ubicacion), cerradoEnFestivos: negocio.cerradoEnFestivos, diaEspecial: f => negocio.diaEspecial(f, args.ubicacion) })
       if (!val.ok) return val.error
 
       const diaTexto   = val.fecha.texto.charAt(0).toUpperCase() + val.fecha.texto.slice(1)
@@ -2846,17 +2847,18 @@ function clasificarComentario(texto) {
 }
 
 // Textos públicos (van en comentarios de publicaciones, los lee cualquiera): desde config.
-const SEDES_PUBLICO = negocio.sedesPublico
+// Se leen en el momento: pueden cambiar desde Gestión del sistema de ventas (sedes-horario.js).
+const SEDES_PUBLICO = () => negocio.sedesPublico
 
-const HORARIO_PUBLICO = negocio.horarioPublico
+const HORARIO_PUBLICO = () => negocio.horarioPublico
 
 // Texto que se publica como respuesta al comentario, según el tema detectado.
 function respuestaPublicaComentario(tipo) {
   switch (tipo) {
     case 'ubicacion':
-      return `¡Hola! 😊 Estas son nuestras sedes:\n${SEDES_PUBLICO}\n\n¡Te esperamos! 🛋️`
+      return `¡Hola! 😊 Estas son nuestras sedes:\n${SEDES_PUBLICO()}\n\n¡Te esperamos! 🛋️`
     case 'horario':
-      return `¡Hola! 😊 Nuestro horario es:\n${HORARIO_PUBLICO}\n\n¡Te esperamos! 🛋️`
+      return `¡Hola! 😊 Nuestro horario es:\n${HORARIO_PUBLICO()}\n\n¡Te esperamos! 🛋️`
     case 'catalogo':
       return '¡Claro que sí! 😊 Te acabamos de escribir por privado para enviarte el catálogo 📩'
     case 'consulta':
@@ -3333,6 +3335,10 @@ async function startServer() {
 
   // Worker de la cola durable de notificaciones a Redes (reintentos con backoff).
   setInterval(() => { procesarColaNotificaciones() }, 60 * 1000)
+
+  // Sedes, horario y días especiales: los manda el sistema de ventas (Gestión → Tiendas,
+  // Ajustes y Días especiales). Se leen ahora y cada 30 min; sin ellos, negocio.json.
+  sedesHorario.iniciar({ pool: db.pool, negocio, avisar: alertar })
 
   // Vigilancia del negocio: avisa si el agente deja de vender EN SILENCIO (inventario
   // vacío, ninguna conversación en horario, notificaciones que no llegan al panel, token

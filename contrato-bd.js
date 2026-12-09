@@ -29,7 +29,7 @@ const CONTRATO = {
 
 // Tablas de las que el agente puede prescindir: si no están, tiene un respaldo.
 const OPCIONALES = new Set(['configuracion', 'catalogos', 'catalogo_paginas', 'promociones', 'promocion_tienda',
-  'categorias_renombradas']);
+  'categorias_renombradas', 'dias_especiales']);
 const CONTRATO_OPCIONAL = {
   configuracion:    ['clave', 'valor'],
   // Catálogos visuales de Gestión (catalogos.js). Sin ellos el agente sigue con PDF y
@@ -46,6 +46,11 @@ const CONTRATO_OPCIONAL = {
   // Renombres de Inventario → Categorías (aplicarRenombres). Sin la tabla, una categoría
   // renombrada sale como "nueva" hasta que se agregue a negocio.json.
   categorias_renombradas: ['nombre_viejo', 'nombre_nuevo'],
+  // Días que no se abre como siempre (Gestión del sistema de ventas; core/sedes-horario.js).
+  // Además el agente lee, si existen, tiendas.visible_publico, nombre_publico, ciudad,
+  // direccion, maps_url, horario y es_independientes, y configuracion 'horario_atencion'.
+  // Sin ellas sigue con negocio.json (por eso no van en el contrato obligatorio).
+  dias_especiales:  ['fecha', 'tienda_id', 'cerrado', 'abre', 'cierra', 'nota'],
 };
 
 // Devuelve la lista de { tabla, columna } que faltan (columna null = falta la tabla).

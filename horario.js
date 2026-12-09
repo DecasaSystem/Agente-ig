@@ -27,6 +27,12 @@ function aMinutos(valor) {
   return m ? parseInt(m[1]) * 60 + (m[2] ? parseInt(m[2]) : 0) : NaN;
 }
 
+// 480 → "8am", 510 → "8:30am", 720 → "12pm".
+function horaCorta(min) {
+  const h = Math.floor(min / 60), m = min % 60;
+  return `${h % 12 === 0 ? 12 : h % 12}${m ? `:${String(m).padStart(2, '0')}` : ''}${h >= 12 ? 'pm' : 'am'}`;
+}
+
 function estadoHorario(negocio, margenCierreMin = 0, ahora = new Date()) {
   const partes = new Intl.DateTimeFormat('en-US', {
     timeZone: negocio.zonaHoraria, weekday: 'short', hour: 'numeric', minute: 'numeric', hour12: false,
@@ -38,12 +44,18 @@ function estadoHorario(negocio, margenCierreMin = 0, ahora = new Date()) {
   const min    = hora * 60 + minuto;
 
   const h        = negocio.horario;
-  const rango    = dia === 'Sat' ? h.sabado : h.semana;
+  const hoy      = fechas.hoy(ahora);
+  // Un día especial de todas las sedes (el 24 de diciembre hasta el mediodía, un cierre
+  // por inventario) manda sobre el horario de siempre. Lo cargan en Gestión del sistema
+  // de ventas (core/sedes-horario.js).
+  const especial = typeof negocio.diaEspecial === 'function' ? negocio.diaEspecial(hoy) : null;
+  const rango    = especial && !especial.cerrado ? especial : (dia === 'Sat' ? h.sabado : h.semana);
   const apertura = aMinutos(rango.abre);
   const cierre   = aMinutos(rango.cierra) - margenCierreMin;
 
-  const hoy = fechas.hoy(ahora);
   const cerradoHoy = (dia === 'Sun' && h.domingoCerrado)
+    || (dia === 'Sat' && h.sabadoCerrado)
+    || !!especial?.cerrado
     || (negocio.cerradoEnFestivos !== false && !!fechas.festivo(hoy));
   const abierto = !cerradoHoy && min >= apertura && min < cierre;
   if (abierto) return { abierto, proximaApertura: null };
@@ -57,11 +69,18 @@ function estadoHorario(negocio, margenCierreMin = 0, ahora = new Date()) {
   else if (dia === 'Sat')                  dias = 2;
   else                                     dias = 1;
   // …saltándose los domingos y los festivos.
-  const cerrado = f => f.getUTCDay() === 0 || (negocio.cerradoEnFestivos !== false && !!fechas.festivo(f));
+  const cerrado = f => f.getUTCDay() === 0
+    || (f.getUTCDay() === 6 && h.sabadoCerrado)
+    || (negocio.cerradoEnFestivos !== false && !!fechas.festivo(f))
+    || !!(typeof negocio.diaEspecial === 'function' && negocio.diaEspecial(f)?.cerrado);
   while (cerrado(fechas.sumarDias(hoy, dias))) dias += 1;
 
   const destino = fechas.sumarDias(hoy, dias);
-  const hora8 = `a partir de las ${h.semana.abre}am`;
+  // La hora a la que se abre ese día ("8am"; antes se escribía `${abre}am` y con "08:00"
+  // del sistema de ventas habría salido "08:00am").
+  const especialDestino = typeof negocio.diaEspecial === 'function' ? negocio.diaEspecial(destino) : null;
+  const abreDestino = especialDestino?.abre ?? (destino.getUTCDay() === 6 ? h.sabado : h.semana).abre;
+  const hora8 = `a partir de las ${horaCorta(aMinutos(abreDestino))}`;
   let proximaApertura;
   if (dias === 0)                                    proximaApertura = `hoy ${hora8}`;
   else if (dias === 1 && DIAS_EN[destino.getUTCDay()] === 'Mon' && dia === 'Sun') proximaApertura = `mañana lunes ${hora8}`;

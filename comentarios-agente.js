@@ -259,13 +259,16 @@ function crearAgenteComentarios(deps) {
     loAtiendeElEquipo = async () => false,
     // Avisar al asesor que la persona que ya atiende comentó en otra publicación.
     avisarAlEquipo = async () => {},
-    // Lo que va en el DM de ubicación y horario. Hoy sale de negocio.json; cuando el
-    // sistema de ventas tenga esa información, se cambia solo esta función.
-    infoParaDm = (tipo) => tipo === 'ubicacion'
-      ? (negocio?.sedesPublico ? `Estas son nuestras tiendas 📍\n${negocio.sedesPublico}` : null)
-      : tipo === 'horario'
-        ? (negocio?.horarioPublico ? `Nuestro horario de atención 🕘\n${negocio.horarioPublico}` : null)
-        : null,
+    // Lo que va en el DM de ubicación y horario. Sale de Gestión del sistema de ventas
+    // (core/sedes-horario.js lo deja en negocio) o, mientras no lo haya, de negocio.json.
+    // Al horario se le suman los días especiales de las próximas dos semanas.
+    infoParaDm = (tipo) => {
+      if (tipo === 'ubicacion') return negocio?.sedesPublico ? `Estas son nuestras tiendas 📍\n${negocio.sedesPublico}` : null
+      if (tipo !== 'horario' || !negocio?.horarioPublico) return null
+      const especiales = typeof negocio.proximosDiasEspeciales === 'function' ? negocio.proximosDiasEspeciales({ dias: 15 }) : []
+      return `Nuestro horario de atención 🕘\n${negocio.horarioPublico}` +
+        (especiales.length ? `\n\nDías especiales:\n${especiales.map(d => `• ${d}`).join('\n')}` : '')
+    },
     // ¿Cuándo responde el equipo, si ahora no hay nadie? null = hay alguien atendiendo.
     // index.js lo saca de core/horario.js ("mañana a partir de las 8am").
     proximaAtencion = () => null,

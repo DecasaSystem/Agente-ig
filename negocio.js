@@ -85,8 +85,9 @@ function marcarSedesCerradas(ids) {
   for (const id of ids) sedesCerradasEnBD.add(Number(id));
 }
 
-// Lista numerada de sedes ABIERTAS para pedirle al cliente que elija. Usa solo lo que
-// dice negocio.json (no la BD): va dentro del prompt y tiene que ser estable para la caché.
+// Lista numerada de sedes ABIERTAS para pedirle al cliente que elija. Va dentro del prompt:
+// sale de negocio.json o, desde el 2026-12-10, de Gestión → Tiendas (core/sedes-horario.js),
+// que solo cambia cuando un supervisor la edita, así que la caché se pierde una vez y ya.
 function listaSedes({ indent = '  ', emojiNumeros = false } = {}) {
   const numeros = ['0️⃣', '1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣'];
   return cfg.sedes
@@ -204,6 +205,10 @@ function rangoCitas(r = {}) {
   return { desde: parseInt(r.abre), ultima: Number(r.ultimaCita), cierra: horaTexto(r.cierra) };
 }
 
+// Sedes, horario y días especiales del sistema de ventas (core/sedes-horario.js). Cada
+// agente llama a sedesHorario.iniciar() al arrancar; mientras no lea nada, rige negocio.json.
+const sedesHorario = require('./sedes-horario');
+
 module.exports = {
   cfg,
   RUTA,
@@ -236,6 +241,12 @@ module.exports = {
     sabado: rangoCitas(cfg.horario.sabado),
   },
   cerradoEnFestivos: cfg.horario.cerradoEnFestivos !== false,
+  // Días que no se abre como siempre (24 y 31 de diciembre, inventario…). Los llena
+  // sedes-horario.js desde la tabla dias_especiales; sin ella, ninguno.
+  diasEspeciales: [],
+  diaEspecial(fecha, sedeId = null) { return sedesHorario.diaEspecial(this, fecha, sedeId); },
+  proximosDiasEspeciales(opciones) { return sedesHorario.proximosDiasEspeciales(this, opciones); },
+  horarioCitasDe(sedeId) { return sedesHorario.horarioCitasDe(this, sedeId); },
   margenCierreTransferenciaMin: cfg.horario.margenCierreTransferenciaMin ?? 20,
   ventanaConversacionMinutos: op.ventanaConversacionMinutos ?? 45,
   timeoutCarritoHoras:        op.timeoutCarritoHoras ?? 72,
