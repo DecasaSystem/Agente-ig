@@ -468,3 +468,57 @@ test('bandeja: el worker reintenta lo pasajero y al final se rinde con alerta', 
   assert.match(llamadas.publicas[0], /[Ee]scríbenos/)
   assert.ok(llamadas.alertas.some(x => /escribir al interno/.test(x.t)))
 })
+
+// ── Mejoras del 2026-12-10 (segunda tanda) ────────────────────────────────────
+
+test('Cuadros: el comentario o el texto de la publicación lo reconocen', () => {
+  assert.deepEqual(agente.categoriasDeTexto('Nuevo cuadro abstracto 🖼️'), ['cuadros'])
+  assert.deepEqual(agente.categoriasDeTexto('tienen lienzos grandes?'), ['cuadros'])
+  assert.equal(require('../negocio').CATEGORIAS.cuadros, 'Cuadros')
+})
+
+test('fuera de horario el DM dice cuándo le responden; en horario no dice nada', async () => {
+  const cerrado = montar({ caption: 'Sofá Roma', respuestaIA: CONSULTA, extra: { proximaAtencion: () => 'mañana lunes a partir de las 8am' } })
+  await cerrado.a.manejar(comentario('precio?'))
+  assert.match(cerrado.llamadas.privadas[0], /fuera de horario, pero mañana lunes a partir de las 8am te respondemos/)
+
+  const abierto = montar({ caption: 'Sofá Roma', respuestaIA: CONSULTA })
+  await abierto.a.manejar(comentario('precio?'))
+  assert.doesNotMatch(abierto.llamadas.privadas[0], /fuera de horario/)
+})
+
+test('el historial se guarda con el id del DM que devuelve Meta, y la publicación va con su enlace', async () => {
+  const { a, llamadas } = montar({
+    caption: 'Sofá Roma', respuestaIA: CONSULTA,
+    publicacion: { permalink: 'https://www.instagram.com/p/ABC123/' },
+    privado: async () => ({ ok: true, destinatarioId: 'DM-99' }),
+  })
+  await a.manejar(comentario('precio?'))
+  assert.equal(llamadas.guardados[0][0], 'DM-99')
+  assert.match(llamadas.guardados[0][2], /^\[Comentó en la publicación "Sofá Roma" · https:\/\/www\.instagram\.com\/p\/ABC123\/\] precio\?$/)
+  assert.deepEqual(llamadas.dms, ['U1'], '"ya le escribimos" sigue por el id del comentario')
+})
+
+test('tarjeta de Redes: qué comentó, el enlace a la publicación y el catálogo enviado', () => {
+  const r = agente.resumenParaElEquipo([
+    { role: 'user', content: '[Comentó en la publicación "Reloj Angel" · https://www.instagram.com/p/XYZ/] precio?' },
+    { role: 'assistant', content: '¡Hola! 😊\n\nTe comparto nuestro catálogo de relojes 👇\nhttps://x.co/catalogo/reloj\n\nCualquier pregunta…' },
+    { role: 'user', content: 'cuánto vale el dorado?' },
+  ], 'cuánto vale el dorado?')
+  assert.match(r, /^Respondió por DM/, 'RedesView reconoce la tarjeta por este comienzo')
+  assert.match(r, /Comentó en "Reloj Angel": "precio\?"/)
+  assert.match(r, /Publicación: https:\/\/www\.instagram\.com\/p\/XYZ\//)
+  assert.match(r, /Le enviamos: https:\/\/x\.co\/catalogo\/reloj/)
+  assert.match(r, /Escribió: "cuánto vale el dorado\?"/)
+
+  // Etiqueta vieja (sin enlace) y DM sin comentario siguen funcionando.
+  assert.match(agente.resumenParaElEquipo([{ role: 'user', content: '[Comentó en la publicación "Comedor"] info' }], 'hola'), /Comentó en "Comedor": "info"/)
+  assert.equal(agente.resumenParaElEquipo([], 'hola'), 'Escribió por DM: "hola"')
+})
+
+test('el eco del DM por un comentario no se confunde con un asesor aunque llegue con otro id', () => {
+  const texto = '¡Hola! 😊 Te damos la bienvenida a DeCasa. Te comparto nuestro catálogo de sofás 👇'
+  agente.registrarEnviadoPorIA(agente.ECO_COMENTARIOS, texto)
+  assert.equal(agente.ecoEsDeLaIA('OTRO-ID-DEL-DM', texto), true)
+  assert.equal(agente.ecoEsDeLaIA('OTRO-ID-DEL-DM', 'Hola, soy Ana del equipo, ¿en qué te ayudo?'), false)
+})

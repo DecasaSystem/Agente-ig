@@ -114,7 +114,8 @@
     "protectores_colchon": "Protectores de Colchón",
     "sillitas": "Sillitas",
     "throw": "Throw",
-    "bancas": "Bancas"
+    "bancas": "Bancas",
+    "cuadros": "Cuadros"
   },
   "catalogoPublico": {
     "_comentario": "Dirección de la app del sistema de ventas. Con ella el agente arma los enlaces de los catálogos visuales (/c/<slug>) y de las secciones del inventario (/catalogo/<categoría>) cuando una categoría no tiene PDF en Herramientas. Se puede cambiar con la variable CATALOGO_PUBLICO_URL.",
@@ -139,7 +140,7 @@
       "throw": "truf"
     }
   },
-  "_mapaCategoriasBD": "Nombre de la categoría tal cual está en el inventario del sistema de ventas → clave de categorias. Las de Accesorios a bancas aparecieron el 2026-10-29 (aviso de categorías nuevas). Truf = Throw, los pies de cama (dueño, 2026-10-29: la renombra a Throw en el sistema; mientras tanto sirven los dos nombres).",
+  "_mapaCategoriasBD": "Nombre de la categoría tal cual está en el inventario del sistema de ventas → clave de categorias. Las de Accesorios a bancas aparecieron el 2026-10-29 (aviso de categorías nuevas) y Cuadros el 2026-12-10. Truf = Throw, los pies de cama (dueño, 2026-10-29: la renombra a Throw en el sistema; mientras tanto sirven los dos nombres).",
   "mapaCategoriasBD": {
     "comedores": "bases_comedores",
     "mesas_aux": "mesas_auxiliares",
@@ -160,7 +161,8 @@
     "Sillitas": "sillitas",
     "Throw": "throw",
     "Truf": "throw",
-    "bancas": "bancas"
+    "bancas": "bancas",
+    "Cuadros": "cuadros"
   },
   "terminosAmbiguos": [
     {

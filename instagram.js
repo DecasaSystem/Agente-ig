@@ -205,11 +205,14 @@ function resultadoDeError(e) {
 
 async function enviarRespuestaPrivada(commentId, texto) {
   try {
-    await axios.post(`${BASE}/me/messages`,
+    const { data } = await axios.post(`${BASE}/me/messages`,
       { recipient: { comment_id: commentId }, message: { text: String(texto).substring(0, 980) } },
       { params: { access_token: TOKEN() }, timeout: 15000 }
     )
-    return { ok: true }
+    // recipient_id es el id con el que esa persona escribe por DM (el de los mensajes). Es
+    // el que manda para guardar el historial: si el del comentario fuera otro, la tarjeta
+    // de Redes perdería de qué comentario venía.
+    return { ok: true, destinatarioId: data?.recipient_id ? String(data.recipient_id) : null }
   } catch (e) {
     return resultadoDeError(e)
   }
@@ -278,7 +281,7 @@ async function getMediaDetails(mediaId) {
   try {
     const { data } = await axios.get(`${BASE}/${mediaId}`, {
       params: {
-        fields:       'caption,media_type,media_url,thumbnail_url',
+        fields:       'caption,media_type,media_url,thumbnail_url,permalink',
         access_token: TOKEN(),
       },
     })

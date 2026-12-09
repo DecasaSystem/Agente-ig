@@ -1271,6 +1271,60 @@ async function getMetricas(dias = 30) {
     tasa_conversion: conversaciones ? +(pedidos / conversaciones * 100).toFixed(1) : 0,
     top_productos: topProductos,
     top_busquedas: topBusquedas,
+    comentarios: await getEmbudoComentarios(dias).catch(e => ({ error: e.message })),
+  }
+}
+
+// Embudo de los comentarios (modo solo comentarios): cuántos llegaron, cuántos se
+// respondieron, a cuántos se les escribió al interno, cuántos contestaron ese DM y cuántos
+// terminaron en tarjeta de Redes. La venta en sí vive en el sistema de ventas (las órdenes
+// no guardan de qué tarjeta vienen), así que aquí el embudo llega hasta la tarjeta.
+// "Contestaron" se mide por el id del comentario; si Meta usara otro id para el DM (ver
+// el evento comentario_id_distinto), ese cliente no se cuenta aquí.
+async function getEmbudoComentarios(dias = 30) {
+  const [[t]] = await pool.query(
+    `SELECT COUNT(*) AS recibidos,
+            SUM(estado = 'hecho')    AS respondidos,
+            SUM(dm_enviado = 1)      AS con_dm,
+            SUM(estado = 'fallido')  AS fallidos,
+            SUM(estado IN ('pendiente', 'procesando')) AS en_bandeja
+     FROM ig_comentarios_cola WHERE creado > NOW() - INTERVAL ? DAY`, [dias]
+  )
+  const [[c]] = await pool.query(
+    `SELECT COUNT(DISTINCT q.usuario_id) AS contestaron
+     FROM ig_comentarios_cola q
+     WHERE q.dm_enviado = 1 AND q.creado > NOW() - INTERVAL ? DAY
+       AND EXISTS (SELECT 1 FROM ig_conversaciones m
+                   WHERE m.instagram_psid = q.usuario_id AND m.role = 'user'
+                     AND m.created_at > q.creado AND m.content NOT LIKE '[Comentó%')`, [dias]
+  )
+  const [[tarjetas]] = await pool.query(
+    `SELECT COUNT(DISTINCT psid) AS n FROM ig_eventos
+     WHERE tipo = 'transferencia' AND detalle LIKE 'dm (modo solo comentarios)%'
+       AND created_at > NOW() - INTERVAL ? DAY`, [dias]
+  ).catch(() => [[{ n: null }]])
+  const [omitidos] = await pool.query(
+    `SELECT motivo, COUNT(*) AS n FROM ig_comentarios_cola
+     WHERE estado = 'omitido' AND creado > NOW() - INTERVAL ? DAY
+     GROUP BY motivo ORDER BY n DESC LIMIT 10`, [dias]
+  )
+  const [[desc]] = await pool.query(
+    `SELECT COUNT(*) AS n FROM ig_eventos
+     WHERE tipo = 'comentario_texto_descartado' AND created_at > NOW() - INTERVAL ? DAY`, [dias]
+  ).catch(() => [[{ n: null }]])
+  const num = v => Number(v ?? 0)
+  const conDm = num(t.con_dm)
+  return {
+    recibidos: num(t.recibidos),
+    respondidos: num(t.respondidos),
+    con_dm: conDm,
+    contestaron_el_dm: num(c.contestaron),
+    tasa_respuesta_dm: conDm ? +(num(c.contestaron) / conDm * 100).toFixed(1) : 0,
+    tarjetas_en_redes: tarjetas.n,
+    fallidos: num(t.fallidos),
+    en_bandeja: num(t.en_bandeja),
+    omitidos_por_motivo: omitidos.map(o => ({ motivo: o.motivo ?? '—', n: num(o.n) })),
+    textos_ia_descartados: desc.n,
   }
 }
 
@@ -1525,7 +1579,7 @@ module.exports = {
   registrarDmComentario,
   encolarComentario, tomarComentariosListos, guardarProgresoComentario, terminarComentario,
   reintentarComentario, contarDmsComentarios, yaTieneDmEnPublicacion, contarComentariosUsuario,
-  purgarComentarios,
+  purgarComentarios, getEmbudoComentarios,
   registrarEvento,
   getMetricas,
   encolarNotificacion,

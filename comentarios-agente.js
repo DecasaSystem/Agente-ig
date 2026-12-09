@@ -182,7 +182,7 @@ const elegirAzar = (lista, azar = Math.random) => lista[Math.floor(azar() * list
 const MUEBLES = ['silla', 'sillita', 'mesa', 'sofa', 'sofacama', 'cama', 'comedor', 'reloj', 'espejo',
   'lampara', 'colchon', 'cuna', 'escritorio', 'cajonero', 'cajonera', 'bife', 'comoda', 'puff',
   'consola', 'estante', 'repisa', 'banca', 'camarote', 'litera', 'nochero', 'throw', 'sala',
-  'butaco', 'poltrona', 'modular', 'alcoba', 'protector']
+  'butaco', 'poltrona', 'modular', 'alcoba', 'protector', 'cuadro', 'lienzo']
 
 function mueblesNombrados(texto) {
   const t = normalizar(texto)
@@ -251,7 +251,7 @@ function crearAgenteComentarios(deps) {
     // llega, solo se usa el texto de la publicación.
     describirPublicacion = async (mediaId) => {
       const d = mediaId && ig.getMediaDetails ? await ig.getMediaDetails(mediaId).catch(() => null) : null
-      return { caption: String(d?.caption ?? '').slice(0, 600), categoria: null, producto: null, descripcion: '', fuente: null }
+      return { caption: String(d?.caption ?? '').slice(0, 600), categoria: null, producto: null, descripcion: '', fuente: null, permalink: d?.permalink ?? null }
     },
     nombreCategoria = () => null,
     // ¿El equipo ya está hablando con esta persona por DM? (tarjeta abierta en Redes o un
@@ -266,6 +266,9 @@ function crearAgenteComentarios(deps) {
       : tipo === 'horario'
         ? (negocio?.horarioPublico ? `Nuestro horario de atención 🕘\n${negocio.horarioPublico}` : null)
         : null,
+    // ¿Cuándo responde el equipo, si ahora no hay nadie? null = hay alguien atendiendo.
+    // index.js lo saca de core/horario.js ("mañana a partir de las 8am").
+    proximaAtencion = () => null,
     // Retraso humano antes de responder (segundos). En las pruebas, 0.
     retrasoSegundos = () => 30 + Math.round(Math.random() * 60),
     maxDmPorHora = 60,
@@ -282,7 +285,7 @@ function crearAgenteComentarios(deps) {
   // la misma publicación no se paga 40 veces. Se guarda la PROMESA, así diez comentarios
   // que llegan a la vez a una publicación nueva esperan la misma mirada.
   function publicacionDe(mediaId) {
-    const vacia = { caption: '', categoria: null, producto: null, descripcion: '', fuente: null }
+    const vacia = { caption: '', categoria: null, producto: null, descripcion: '', fuente: null, permalink: null }
     if (!mediaId) return Promise.resolve(vacia)
     const guardada = publicaciones.get(mediaId)
     if (guardada && ahora() - guardada.ts < CACHE_PUBLICACION_MS) return guardada.promesa
@@ -382,7 +385,17 @@ function crearAgenteComentarios(deps) {
     return c?.url && c.fuente !== 'portada' ? c : null
   }
 
-  function mensajePrivado(decision, { interes, yaLeEscribimos, respaldoMuebles }) {
+  // Fuera de horario (un sábado en la tarde, un domingo, un festivo) se le dice con
+  // naturalidad cuándo le contestan, para que no sienta que lo dejaron hablando solo.
+  function mensajePrivado(decision, datos) {
+    const base = armarPrivado(decision, datos)
+    let cuando = null
+    try { cuando = proximaAtencion() } catch { cuando = null }
+    if (!cuando) return base
+    return `${base}\n\nTe cuento que en este momento estamos fuera de horario, pero ${cuando} te respondemos con todo el gusto 🙌`
+  }
+
+  function armarPrivado(decision, { interes, yaLeEscribimos, respaldoMuebles }) {
     if (decision.tipo === 'queja') {
       return textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles, 'saludo') ?? elegirAzar(RESPALDO_SALUDO.queja, azar)
     }
@@ -510,7 +523,7 @@ function crearAgenteComentarios(deps) {
       if (sinDm) {
         progreso.sinDm = sinDm
         if (sinDm === 'conElEquipo') {
-          await avisarAlEquipo(usuarioId, { texto, publicacion: pub.producto || pub.caption.replace(/\s+/g, ' ').slice(0, 80) }).catch(() => {})
+          await avisarAlEquipo(usuarioId, { texto, publicacion: pub.producto || pub.caption.replace(/\s+/g, ' ').slice(0, 80), permalink: pub.permalink }).catch(() => {})
         }
         await guardar(progreso)
       } else {
@@ -523,8 +536,17 @@ function crearAgenteComentarios(deps) {
         if (r.ok) {
           progreso.dmOk = true
           await guardar(progreso, { dmEnviado: true })
+          // El historial se guarda con el id con el que esa persona escribe por DM (el que
+          // devuelve Meta): es el que llega cuando contesta, y así la tarjeta sabe de qué
+          // comentario viene. Si no coincide con el del comentario, queda en el log para
+          // saberlo (pendiente de confirmar en producción, 2026-12-10).
+          const idDm = r.destinatarioId || usuarioId
+          if (r.destinatarioId && usuarioId && r.destinatarioId !== usuarioId) {
+            log.warn?.(`[comentario] el id del comentario (${usuarioId}) no es el del DM (${r.destinatarioId}); se usa el del DM`)
+            evento(r.destinatarioId, 'comentario_id_distinto', usuarioId)
+          }
           log.log?.(`[comentario] privado enviado · ${commentId}`)
-          if (usuarioId) await anotarDm(usuarioId, { texto, pub, interes, privada, decision })
+          if (idDm) await anotarDm(idDm, { idComentario: usuarioId, texto, pub, interes, privada, decision })
         } else if (r.reintentable && !ultimoIntento) {
           await guardar(progreso)
           throw new ErrorReintentable(`privado: ${r.codigo ?? r.status ?? ''} ${r.mensaje}`)
@@ -588,12 +610,16 @@ function crearAgenteComentarios(deps) {
     return null
   }
 
-  async function anotarDm(usuarioId, { texto, pub, interes, privada, decision }) {
-    await db.registrarDmComentario(usuarioId).catch(() => {})
+  async function anotarDm(usuarioId, { idComentario, texto, pub, interes, privada, decision }) {
+    // "Ya le escribimos" se consulta con el id del comentario (el que trae el próximo
+    // comentario); el historial, con el del DM.
+    await db.registrarDmComentario(idComentario || usuarioId).catch(() => {})
     // Queda en el historial del cliente: la tarjeta de Redes lo muestra y, si algún día
     // se enciende la conversación completa, Elena sabe por dónde llegó.
+    // El enlace a la publicación va en la etiqueta: index.js (avisarAlEquipo) lo saca para
+    // la tarjeta de Redes, y así el asesor abre la publicación que comentó.
     const queEra = pub.producto || pub.caption.replace(/\s+/g, ' ').slice(0, 80) || (interes?.nombre ?? '')
-    const publicacion = queEra ? ` "${queEra}"` : ''
+    const publicacion = `${queEra ? ` "${queEra}"` : ''}${pub.permalink ? ` · ${pub.permalink}` : ''}`
     await db.guardarMensaje(usuarioId, 'user', `[Comentó en la publicación${publicacion}] ${texto}`).catch(() => {})
     await db.guardarMensaje(usuarioId, 'assistant', privada).catch(() => {})
     evento(usuarioId, 'comentario_a_dm', JSON.stringify({ tipo: decision.tipo, categoria: interes?.clave ?? null }))

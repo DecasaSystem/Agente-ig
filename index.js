@@ -451,8 +451,14 @@ function textoCoincideCon(candidato, referencia) {
 }
 
 function ecoEsDeLaIA(psid, texto) {
-  return (_enviadoPorIA.get(psid) ?? []).some(e => textoCoincideCon(texto, e.texto));
+  return [psid, ECO_COMENTARIOS].some(clave =>
+    (_enviadoPorIA.get(clave) ?? []).some(e => textoCoincideCon(texto, e.texto)));
 }
+
+// Los mensajes privados por comentarios se anotan además aquí, sin cliente: el id de quien
+// comenta podría no ser el mismo con el que llega el eco del DM, y entonces ese eco se
+// leería como un asesor escribiendo (y el cliente se quedaría sin tarjeta al contestar).
+const ECO_COMENTARIOS = '__comentarios__'
 
 // Segunda comprobación, contra el historial guardado: el registro de arriba vive en
 // memoria y se pierde en cada redeploy de Render. Sin esto, tras un reinicio los ecos de
@@ -2696,9 +2702,11 @@ async function procesarEventos(body) {
     // Comentarios en publicaciones (requiere suscripción al campo 'comments' del webhook).
     for (const change of entry.changes ?? []) {
       if (change.field === 'comments') {
-        // Modo solo comentarios: a la bandeja (se atiende con un retraso humano y con
-        // reintentos, ver comentarios-agente.js). Modo completo: como antes.
-        const manejar = SOLO_COMENTARIOS ? v => agenteComentarios.recibir(v) : manejarComentario
+        // A la bandeja: se atiende con un retraso humano, con reintentos y con los límites
+        // de comentarios-agente.js. Desde el 2026-12-10 también en el modo completo (ahí,
+        // cuando el cliente contesta el DM, sigue Elena). manejarComentario, el de antes,
+        // queda solo como referencia.
+        const manejar = v => agenteComentarios.recibir(v)
         await manejar(change.value).catch(e => console.error('[comentario] error:', e.message))
       }
     }
@@ -2867,11 +2875,12 @@ function respuestaPublicaComentario(tipo) {
 // Devuelve { caption, categoria (clave) | null, producto | null, descripcion, fuente }.
 // Nunca lanza: sin foto o con error, queda solo el texto.
 async function describirPublicacion(mediaId) {
-  const vacia = { caption: '', categoria: null, producto: null, descripcion: '', fuente: null }
+  const vacia = { caption: '', categoria: null, producto: null, descripcion: '', fuente: null, permalink: null }
   if (!mediaId) return vacia
   const d = await ig.getMediaDetails(mediaId).catch(() => null)
   const caption = String(d?.caption ?? '').slice(0, 600)
-  const res = { ...vacia, caption }
+  // El enlace a la publicación va en la tarjeta de Redes: el asesor ve qué comentó.
+  const res = { ...vacia, caption, permalink: d?.permalink ?? null }
   try {
     let url = d?.media_type === 'VIDEO' ? (d.thumbnail_url ?? null) : (d?.media_url ?? d?.thumbnail_url ?? null)
     if (!url && d?.media_type === 'CAROUSEL_ALBUM') url = await ig.getPrimeraImagenCarrusel(mediaId)
@@ -2917,7 +2926,10 @@ const agenteComentarios = crearAgenteComentarios({
   log: console,
   cuentaPropiaId: () => process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID,
   cuentaPropiaUsuario: () => negocio.cfg.empresa?.instagram ?? null,
-  registrarEnviadoPorIA,
+  registrarEnviadoPorIA: (psid, texto) => {
+    registrarEnviadoPorIA(psid, texto)
+    registrarEnviadoPorIA(ECO_COMENTARIOS, texto)
+  },
   evento,
   respaldo: { clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, categoriasDeTexto },
   describirPublicacion,
@@ -2930,6 +2942,10 @@ const agenteComentarios = crearAgenteComentarios({
     return min + Math.round(Math.random() * (max - min))
   },
   maxDmPorHora: Number(process.env.IG_MAX_DM_HORA ?? 60),
+  proximaAtencion: () => {
+    const h = estadoHorario()
+    return h.abierto ? null : h.proximaApertura
+  },
 })
 
 // ¿El equipo ya está hablando con esta persona por DM? Tarjeta abierta en Redes, o un
@@ -2945,12 +2961,13 @@ async function equipoLoAtiende(usuarioId) {
 // La persona que ya atiende el equipo comentó en otra publicación: el asesor no ve los
 // comentarios en el chat, así que le llega el aviso en Redes. Si ya hay una solicitud
 // pendiente de este cliente, no se crea otra (el asesor la verá al abrirla).
-async function avisarComentarioAlEquipo(usuarioId, { texto, publicacion }) {
+async function avisarComentarioAlEquipo(usuarioId, { texto, publicacion, permalink }) {
   if (await db.solicitudAsesorPendiente(usuarioId)) return
   const userInfo = await getUserInfoCache(usuarioId).catch(() => ({}))
   const dondeComento = publicacion ? ` en la publicación "${publicacion}"` : ' en otra publicación'
   notificarRedes(usuarioId, userInfo,
-    `Mientras lo atienden por DM, comentó${dondeComento}: "${String(texto).slice(0, 200)}". No se le escribió nada automático; se le respondió "seguimos por el interno".`,
+    `Mientras lo atienden por DM, comentó${dondeComento}: "${String(texto).slice(0, 200)}". No se le escribió nada automático; se le respondió "seguimos por el interno".` +
+    (permalink ? `\nPublicación: ${permalink}` : ''),
     'asesor', {})
 }
 
@@ -2986,6 +3003,31 @@ const avisosAlEquipo = new Map() // psid -> ts
 const AVISO_EQUIPO_MS = 10 * 60 * 1000
 const HORAS_ASESOR_YA_ESCRIBIENDO = 24
 
+// La tarjeta de Redes de quien contesta el DM que le mandamos por un comentario: qué
+// comentó, en qué publicación (con el enlace, para abrirla) y qué catálogo se le mandó.
+// Con eso el asesor sigue la conversación sin preguntarle lo mismo al cliente.
+// OJO: el sistema de ventas (RedesView, "Abrir IG") reconoce estas tarjetas porque el
+// resumen empieza por "Respondió por DM", "Escribió por DM" o "Mientras lo atienden": si se
+// cambia ese comienzo, hay que cambiarlo allá también (docs/contrato-agentes.md).
+function resumenParaElEquipo(historial, dijo) {
+  const i = historial.map(m => m.role === 'user' && String(m.content).startsWith('[Comentó')).lastIndexOf(true)
+  if (i < 0) return `Escribió por DM: "${dijo}"`
+  const linea = String(historial[i].content)
+  const m = linea.match(/^\[Comentó en la publicación(?: "(.*?)")?(?: · (https?:\/\/\S+))?\]\s*([\s\S]*)$/)
+  const enviado = historial.slice(i + 1).find(x => x.role === 'assistant')
+  const catalogo = String(enviado?.content ?? '').match(/https?:\/\/\S+/)?.[0] ?? null
+  const partes = ['Respondió por DM al mensaje que le enviamos por su comentario.']
+  if (m) {
+    partes.push(`Comentó${m[1] ? ` en "${m[1]}"` : ''}: "${m[3].slice(0, 200)}"`)
+    if (m[2]) partes.push(`Publicación: ${m[2]}`)
+  } else {
+    partes.push(linea.slice(0, 200))
+  }
+  if (catalogo) partes.push(`Le enviamos: ${catalogo}`)
+  partes.push(`Escribió: "${dijo}"`)
+  return partes.join('\n')
+}
+
 async function avisarAlEquipo(psid, userInfo, contenido) {
   const ultimo = avisosAlEquipo.get(psid)
   if (ultimo && Date.now() - ultimo < AVISO_EQUIPO_MS) return
@@ -3002,12 +3044,8 @@ async function avisarAlEquipo(psid, userInfo, contenido) {
   // Si llegó por un comentario, la tarjeta dice dónde comentó y qué preguntó: el asesor
   // retoma desde ahí sin preguntarle lo mismo al cliente.
   const historial = await db.getHistorial(psid, 8).catch(() => [])
-  const comentario = [...historial].reverse()
-    .find(m => m.role === 'user' && String(m.content).startsWith('[Comentó'))
   const dijo = contenido.length > 200 ? `${contenido.slice(0, 200)}…` : contenido
-  const resumen = comentario
-    ? `Respondió por DM al mensaje que le enviamos por su comentario.\n${String(comentario.content).slice(0, 200)}\nEscribió: "${dijo}"`
-    : `Escribió por DM: "${dijo}"`
+  const resumen = resumenParaElEquipo(historial, dijo)
 
   await db.marcarTransferido(psid, true).catch(() => {})
   evento(psid, 'transferencia', 'dm (modo solo comentarios)')
@@ -3094,6 +3132,7 @@ const CATEGORIAS_POR_PALABRA = [
   ['consolas',         /\bconsolas?\b/],
   ['estantes',         /\bestantes?\b|\brepisas?\b/],
   ['bancas',           /\bbancas?\b/],
+  ['cuadros',          /\bcuadros?\b|\blienzos?\b/],
 ]
 
 function categoriasDeTexto(texto) {
@@ -3303,7 +3342,7 @@ async function startServer() {
   // metería en medio de su conversación.
   if (!SOLO_COMENTARIOS) seguimientos.iniciarWorker(depsSeguimientos(), 10)
   // La bandeja de comentarios: cada 15 s atiende los que ya cumplieron su retraso.
-  if (SOLO_COMENTARIOS) setInterval(() => { agenteComentarios.procesarCola().catch(() => {}) }, 15 * 1000)
+  setInterval(() => { agenteComentarios.procesarCola().catch(() => {}) }, 15 * 1000)
   console.log(`[server] modo: ${IG_MODO}${SOLO_COMENTARIOS ? ' (Elena responde comentarios; los DM los atiende el equipo)' : ''}`)
 
   app.listen(PORT, () => {
@@ -3327,7 +3366,7 @@ module.exports = {
   ejecutarTool,
   clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, mensajePrivadoCatalogo,
   manejarComentario,
-  agenteComentarios, anotarDmParaElEquipo, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
+  agenteComentarios, anotarDmParaElEquipo, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, resumenParaElEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
   _avisosAlEquipo: avisosAlEquipo,
   identificarProductoPorCaption, buscarProductoExacto,
   // Variantes de precio (un producto con varias medidas que valen distinto)
@@ -3335,7 +3374,7 @@ module.exports = {
   encolar,
   estadoHorario, MARGEN_CIERRE_TRANSFERENCIA_MIN,
   // Detección de asesor humano por los ecos de Instagram
-  registrarEnviadoPorIA, ecoEsDeLaIA, textoCoincideCon, detectarAsesorHumano, normalizarEco,
+  registrarEnviadoPorIA, ecoEsDeLaIA, textoCoincideCon, detectarAsesorHumano, normalizarEco, ECO_COMENTARIOS,
   // Respuestas del cliente a una foto o mensaje nuestro
   contextoDeRespuesta,
   // Notificación al sistema de ventas (idempotencia entre el envío y la cola)
