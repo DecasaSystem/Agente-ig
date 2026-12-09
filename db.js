@@ -457,6 +457,29 @@ async function solicitudAsesorPendiente(psid) {
   }
 }
 
+// Modo solo comentarios: ¿el equipo ya tiene a este cliente en el panel de Redes? Una
+// tarjeta pendiente (sin importar el tipo) de los últimos 3 días o una tomada sin terminar
+// de los últimos 7. Así una ráfaga de mensajes del cliente no llena el panel de tarjetas:
+// se crea otra solo cuando el asesor pulsó "Terminar" y el cliente vuelve a escribir.
+// Ante un error de la base se responde true: mejor una tarjeta de menos que diez de más
+// (el asesor igual ve el chat en Instagram).
+async function conversacionAbiertaEnRedes(psid) {
+  try {
+    const [rows] = await pool.query(
+      `SELECT 1 FROM conversaciones_wa
+       WHERE telefono = ? AND archivada_at IS NULL
+         AND ((estado = 'pendiente' AND created_at > NOW() - INTERVAL 3 DAY)
+           OR (estado = 'tomada'    AND created_at > NOW() - INTERVAL 7 DAY))
+       LIMIT 1`,
+      [igTel(psid)]
+    )
+    return rows.length > 0
+  } catch (e) {
+    console.warn('[db] no se pudo consultar conversaciones_wa:', e.message)
+    return true
+  }
+}
+
 // true si un asesor humano está atendiendo el chat AHORA MISMO: transferido y con la
 // tarjeta tomada en el panel. Se consulta justo antes de que la IA envíe algo, porque
 // el asesor puede pulsar "Tomar" mientras la IA todavía está generando la respuesta.
@@ -1344,6 +1367,7 @@ module.exports = {
   debeEsperarAsesor,
   tomadaPorAsesor,
   solicitudAsesorPendiente,
+  conversacionAbiertaEnRedes,
   asesorAtendiendo,
   marcarTransferido,
   marcarAsesorHumano,

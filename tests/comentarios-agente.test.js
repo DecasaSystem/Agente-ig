@@ -44,7 +44,10 @@ function montar({ respuestaIA, fallaIA = false, ultimoDm = null, caption = '' } 
   const enviadosIA = []
   const a = crearAgenteComentarios({
     openai, ig, db, catalogos,
-    negocio: { nombreEmpresa: 'DeCasa', sedesAbiertas: () => [{ ciudad: 'Armenia' }] },
+    negocio: {
+      nombreEmpresa: 'DeCasa', sedesAbiertas: () => [{ ciudad: 'Armenia' }],
+      sedesPublico: '📍 Av. Bolívar, Armenia', horarioPublico: 'Lunes a viernes de 8 am a 4:35 pm',
+    },
     alertar: (t, d) => llamadas.alertas.push({ t, d }),
     log: { log() {}, warn() {}, info() {} },
     cuentaPropiaId: () => 'CUENTA',
@@ -100,11 +103,28 @@ test('si la IA mete un precio, un enlace o dice que es un bot, se usa la plantil
   }
 })
 
-test('ubicación: los datos de sedes los pone el código, sin DM', async () => {
-  const { a, llamadas } = montar({ respuestaIA: { tipo: 'ubicacion', categoria: '', respuesta_publica: 'inventado', saludo_privado: '' } })
+test('ubicación y horario: acuse en público y los datos por el interno, puestos por el código', async () => {
+  const { a, llamadas } = montar({
+    caption: 'Sofá Roma',
+    respuestaIA: { tipo: 'ubicacion', categoria: '', respuesta_publica: '¡Hola! Te escribimos al interno con nuestras direcciones 📍', saludo_privado: '¡Hola! Qué gusto saludarte 😊' },
+  })
   await a.manejar(comentario('donde quedan?'))
-  assert.match(llamadas.publicas[0], /Armenia/)
-  assert.equal(llamadas.privadas.length, 0)
+  assert.doesNotMatch(llamadas.publicas[0], /Bolívar/, 'la dirección no va en público')
+  assert.equal(llamadas.privadas.length, 1)
+  assert.match(llamadas.privadas[0], /^¡Hola! Qué gusto saludarte/)
+  assert.match(llamadas.privadas[0], /Av\. Bolívar, Armenia/)
+  assert.match(llamadas.privadas[0], /x\.co\/c\/sofas/, 'suma el catálogo de lo que se ve en la publicación')
+
+  const otro = montar({ fallaIA: true })
+  await otro.a.manejar(comentario('a que hora abren?'))
+  assert.match(otro.llamadas.publicas[0], /horario/)
+  assert.match(otro.llamadas.privadas[0], /4:35 pm/)
+})
+
+test('el comentario queda en el historial con la publicación, para la tarjeta de Redes', async () => {
+  const { a, llamadas } = montar({ caption: 'Comedor Bali 6 puestos', fallaIA: true })
+  await a.manejar(comentario('precio?'))
+  assert.equal(llamadas.guardados[0][2], '[Comentó en la publicación "Comedor Bali 6 puestos"] precio?')
 })
 
 test('insulto: no responde nada y avisa a una persona; queja: responde y avisa', async () => {

@@ -6,12 +6,14 @@
 //      (no con plantillas fijas): agradece un elogio, y a quien pregunta precio, medidas,
 //      disponibilidad… le dice que ya le escribimos al interno. NUNCA da precios ni
 //      información larga en público.
-//   2. Al que pregunta, le escribe UN mensaje privado: saludo natural, bienvenida y el
-//      catálogo de lo que le interesó (deducido del comentario o del texto de la
-//      publicación), invitándolo a preguntar.
+//   2. Al que pregunta (producto, ubicación, horario o una queja), le escribe UN mensaje
+//      privado: saludo natural y lo que pidió — el catálogo de lo que le interesó
+//      (deducido del comentario o del texto de la publicación), o las direcciones / el
+//      horario, que pone el código (infoParaDm) — invitándolo a preguntar.
 //   3. Y ahí se calla: lo que el cliente conteste en el DM lo responde el equipo, sin que
 //      se note el paso de la IA a una persona (por eso nunca dice que es un bot ni usa el
-//      nombre "Elena").
+//      nombre "Elena"). Cuando contesta, index.js (avisarAlEquipo) crea la tarjeta en
+//      Redes como si hubiera pedido un asesor.
 //
 // La conversación completa por DM (index.js → _handleMessage) sigue intacta: se vuelve a
 // encender con IG_MODO=completo.
@@ -82,7 +84,18 @@ const RESPALDO_PUBLICO = {
   queja: [
     'Hola, lamentamos mucho lo ocurrido 🙏 Ya te escribimos al interno para ayudarte',
   ],
+  ubicacion: [
+    '¡Hola! 😊 Te escribimos al interno con la dirección de nuestras tiendas 📍',
+    '¡Claro! Revisa tus mensajes, ahí te dejamos nuestras direcciones 📍😊',
+  ],
+  horario: [
+    '¡Hola! 😊 Te escribimos al interno con nuestro horario de atención 🕘',
+    '¡Claro! Ya te enviamos el horario por mensaje privado 😊',
+  ],
 }
+
+// Los que reciben mensaje al interno. El elogio no: un "gracias" en público basta.
+const CON_DM = new Set(['consulta', 'queja', 'ubicacion', 'horario'])
 
 // "Te damos la bienvenida" y no "bienvenido": no sabemos si es hombre o mujer.
 const respaldoSaludo = (empresa) => ({
@@ -131,12 +144,14 @@ function construirPromptSistema(negocio) {
     '- consulta: dile, con tus palabras, que ya le escribimos al interno / por privado para darle la información.',
     '- elogio: agradece de forma cercana (por ejemplo, que aquí estamos siempre para servirle).',
     '- queja: empatía breve y que ya le escribimos al interno para ayudarle. No discutas, no admitas culpa ni prometas nada.',
-    '- ubicacion, horario, ignorar: deja "" (los datos de sedes y horario los pone el sistema).',
+    '- ubicacion / horario: dile que ya le escribimos al interno con la dirección / el horario. NO escribas direcciones ni horas.',
+    '- ignorar: deja "".',
     '',
-    '"saludo_privado" (solo para consulta y queja; si no, ""): el inicio del primer mensaje que le llega por DM.',
+    '"saludo_privado" (para consulta, queja, ubicacion y horario; si no, ""): el inicio del primer mensaje que le llega por DM.',
     '- consulta: salúdalo, dale la bienvenida a la tienda y menciona con naturalidad lo que le interesó (usa el texto de la publicación si el comentario no lo dice). Máximo dos frases. NO menciones el catálogo ni pongas enlaces: el sistema agrega el catálogo después de tu saludo. Sin precios ni cifras.',
     '- Si "ya_le_escribimos" es true, no le des la bienvenida como si fuera nuevo: salúdalo de nuevo.',
     '- queja: salúdalo, lamenta lo ocurrido y pídele que nos cuente qué pasó y su número de pedido si lo tiene.',
+    '- ubicacion / horario: solo un saludo cálido de una frase. NO escribas direcciones ni horas: el sistema las agrega después de tu saludo.',
     '',
     '"categoria": la categoría de muebles que le interesa, copiada TAL CUAL de la lista de categorías que te paso; "" si no se puede saber. Si el comentario no la dice ("precio?"), dedúcela del texto de la publicación.',
     '',
@@ -154,6 +169,13 @@ function crearAgenteComentarios(deps) {
     evento = () => {},
     // Lo de antes (index.js): se usa si la IA falla.
     respaldo = {},
+    // Lo que va en el DM de ubicación y horario. Hoy sale de negocio.json; cuando el
+    // sistema de ventas tenga esa información, se cambia solo esta función.
+    infoParaDm = (tipo) => tipo === 'ubicacion'
+      ? (negocio?.sedesPublico ? `Estas son nuestras tiendas 📍\n${negocio.sedesPublico}` : null)
+      : tipo === 'horario'
+        ? (negocio?.horarioPublico ? `Nuestro horario de atención 🕘\n${negocio.horarioPublico}` : null)
+        : null,
     azar = Math.random,
     ahora = () => Date.now(),
   } = deps
@@ -215,7 +237,6 @@ function crearAgenteComentarios(deps) {
 
   function textoPublico(decision) {
     const { tipo } = decision
-    if (tipo === 'ubicacion' || tipo === 'horario') return respaldo.respuestaPublicaComentario?.(tipo) ?? null
     if (!RESPALDO_PUBLICO[tipo]) return null
     return textoSeguro(decision.respuestaPublica, MAX_PUBLICA) ?? elegirAzar(RESPALDO_PUBLICO[tipo], azar)
   }
@@ -241,6 +262,17 @@ function crearAgenteComentarios(deps) {
     const saludo = textoSeguro(decision.saludoPrivado, MAX_SALUDO)
       ?? elegirAzar(yaLeEscribimos ? RESPALDO_SALUDO.deNuevo : RESPALDO_SALUDO.nuevo, azar)
     const cat = catalogoPara(decision, texto, caption)
+
+    // Ubicación y horario: los datos los pone el código, nunca el modelo. Si la
+    // publicación deja ver qué mueble le gustó, se le suma ese catálogo.
+    if (decision.tipo === 'ubicacion' || decision.tipo === 'horario') {
+      const info = infoParaDm(decision.tipo)
+      const partes = [saludo]
+      if (info) partes.push(info)
+      if (cat) partes.push(`Y si quieres ir mirando, aquí está nuestro catálogo de ${String(cat.nombre ?? '').replace(/[_-]+/g, ' ').toLowerCase()} 👇\n${cat.url}`)
+      partes.push('¿Te podemos ayudar con algo más? 😊')
+      return partes.join('\n\n')
+    }
     if (cat) {
       const nombre = String(cat.nombre ?? '').replace(/[_-]+/g, ' ').trim().toLowerCase()
       return `${saludo}\n\nTe comparto nuestro catálogo${nombre ? ` de ${nombre}` : ''} 👇\n${cat.url}\n\n${elegirAzar(CIERRES, azar)}`
@@ -296,7 +328,7 @@ function crearAgenteComentarios(deps) {
 
     // Dentro de un hilo (alguien le contesta a otro, o a nuestra respuesta) solo se
     // interviene si pregunta algo: agradecerle cada "gracias" sería una cadena sin fin.
-    if (enHilo && decision.tipo !== 'consulta' && decision.tipo !== 'queja') {
+    if (enHilo && !CON_DM.has(decision.tipo)) {
       return { accion: 'nada', motivo: `en hilo (${decision.tipo})`, decision }
     }
     if (decision.tipo === 'ignorar') return { accion: 'nada', motivo: 'ignorar', decision }
@@ -314,7 +346,7 @@ function crearAgenteComentarios(deps) {
       log.log?.(`[comentario] pública (${decision.tipo}, ${decision.fuente}) ${ok ? 'enviada' : 'FALLÓ'} · ${commentId}`)
     }
 
-    if (decision.tipo === 'consulta' || decision.tipo === 'queja') {
+    if (CON_DM.has(decision.tipo)) {
       const privada = mensajePrivado(decision, { texto, caption, yaLeEscribimos })
       // Se anota como enviado por la IA para que su eco no se lea como un asesor escribiendo.
       if (usuarioId) registrarEnviadoPorIA(usuarioId, privada)
@@ -325,7 +357,8 @@ function crearAgenteComentarios(deps) {
         await db.registrarDmComentario(usuarioId).catch(() => {})
         // Queda en el historial del cliente: si algún día se enciende la conversación
         // completa, Elena sabe por dónde llegó y qué se le mandó.
-        await db.guardarMensaje(usuarioId, 'user', `[Comentó en una publicación] ${texto}`).catch(() => {})
+        const publicacion = caption ? ` "${caption.replace(/\s+/g, ' ').slice(0, 80)}"` : ''
+        await db.guardarMensaje(usuarioId, 'user', `[Comentó en la publicación${publicacion}] ${texto}`).catch(() => {})
         await db.guardarMensaje(usuarioId, 'assistant', privada).catch(() => {})
         evento(usuarioId, 'comentario_a_dm', { tipo: decision.tipo, categoria: decision.categoria || null })
       }

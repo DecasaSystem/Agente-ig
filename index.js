@@ -2869,6 +2869,9 @@ const agenteComentarios = crearAgenteComentarios({
   respaldo: { clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, categoriasDeTexto },
 })
 
+// Modo solo comentarios: el cliente escribió por DM. Elena no contesta; se guarda lo que
+// dijo y, si nadie del equipo lo tiene todavía, se crea la tarjeta en Redes como si
+// hubiera pedido un asesor (decisión del dueño, 2026-12-09).
 async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSoportado }) {
   try {
     const tipos = (adjuntos ?? []).map(a => a.type).filter(Boolean)
@@ -2877,13 +2880,56 @@ async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSopor
       || (storyReply ? '[el cliente respondió a una historia]' : null)
       || (noSoportado ? '[el cliente envió algo que Instagram no deja ver]' : null)
     if (!contenido) return
+    const userInfo = await getUserInfoCache(psid).catch(() => ({}))
+    // La fila en clientes_wa hace falta para que "Tomar" / "Terminar" del panel encuentren
+    // al cliente (RedesController::silenciarBot cruza por clientes_wa.telefono).
+    await db.getOrCreateClienteByPsid(psid, userInfo?.username, userInfo?.nombre)
+    await db.actualizarInteraccion(psid)
     const previo = await db.getHistorial(psid, 1)
     if (!previo.length) evento(psid, 'conversacion')
     await db.guardarMensaje(psid, 'user', contenido)
     log.info('dm_para_el_equipo', { cliente: psid })
+    await avisarAlEquipo(psid, userInfo, contenido)
   } catch (e) {
     console.warn('[dm] no se pudo anotar el mensaje:', e.message)
   }
+}
+
+// Ráfagas: el cliente manda tres mensajes seguidos y la tarjeta del primero todavía no
+// está en la base cuando llegan los otros. Se reserva en memoria antes de consultar nada.
+const avisosAlEquipo = new Map() // psid -> ts
+const AVISO_EQUIPO_MS = 10 * 60 * 1000
+const HORAS_ASESOR_YA_ESCRIBIENDO = 24
+
+async function avisarAlEquipo(psid, userInfo, contenido) {
+  const ultimo = avisosAlEquipo.get(psid)
+  if (ultimo && Date.now() - ultimo < AVISO_EQUIPO_MS) return
+  avisosAlEquipo.set(psid, Date.now())
+  if (avisosAlEquipo.size > 2000) avisosAlEquipo.delete(avisosAlEquipo.keys().next().value)
+
+  // Alguien del equipo ya le está escribiendo desde Instagram (lo vimos por los ecos): no
+  // hace falta tarjeta, ya lo están atendiendo.
+  const humano = await db.getAsesorHumano(psid).catch(() => null)
+  if (humano?.ultimoMensajeAt && Date.now() - new Date(humano.ultimoMensajeAt).getTime() < HORAS_ASESOR_YA_ESCRIBIENDO * 3600000) return
+  // Ya tiene tarjeta pendiente o tomada: el asesor ve el chat al abrirlo.
+  if (await db.conversacionAbiertaEnRedes(psid)) return
+
+  // Si llegó por un comentario, la tarjeta dice dónde comentó y qué preguntó: el asesor
+  // retoma desde ahí sin preguntarle lo mismo al cliente.
+  const historial = await db.getHistorial(psid, 8).catch(() => [])
+  const comentario = [...historial].reverse()
+    .find(m => m.role === 'user' && String(m.content).startsWith('[Comentó'))
+  const dijo = contenido.length > 200 ? `${contenido.slice(0, 200)}…` : contenido
+  const resumen = comentario
+    ? `Respondió por DM al mensaje que le enviamos por su comentario.\n${String(comentario.content).slice(0, 200)}\nEscribió: "${dijo}"`
+    : `Escribió por DM: "${dijo}"`
+
+  await db.marcarTransferido(psid, true).catch(() => {})
+  evento(psid, 'transferencia', 'dm (modo solo comentarios)')
+  notificarRedes(psid, userInfo, resumen, 'asesor', {}, {
+    // Si ni siquiera se pudo encolar, que el próximo mensaje lo vuelva a intentar.
+    alFallar: () => avisosAlEquipo.delete(psid),
+  })
 }
 
 async function manejarComentario(value) {
@@ -3174,7 +3220,8 @@ module.exports = {
   ejecutarTool,
   clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, mensajePrivadoCatalogo,
   manejarComentario,
-  agenteComentarios, anotarDmParaElEquipo, IG_MODO, categoriasDeTexto,
+  agenteComentarios, anotarDmParaElEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
+  _avisosAlEquipo: avisosAlEquipo,
   identificarProductoPorCaption, buscarProductoExacto,
   // Variantes de precio (un producto con varias medidas que valen distinto)
   infoPrecioVariantes, precioMinimo, encontrarVariante, formatProducto, etiquetaPrecio,
