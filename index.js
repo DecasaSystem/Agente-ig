@@ -2876,6 +2876,16 @@ function respuestaPublicaComentario(tipo) {
 //   2. Si no, visión con la lista CERRADA de categorías del inventario.
 // Devuelve { caption, categoria (clave) | null, producto | null, descripcion, fuente }.
 // Nunca lanza: sin foto o con error, queda solo el texto.
+// Quita del texto leído en una foto lo que es la marca (nombre de la empresa, la cuenta de
+// Instagram, "muebles", una web): lo que queda es lo único que puede ser un producto.
+const PALABRAS_DE_MARCA = new Set([
+  ...tokens(normalize(`${negocio.nombreEmpresa ?? ''} ${negocio.cfg?.empresa?.instagram ?? ''}`.replace(/[@_.]/g, ' '))),
+  'muebles', 'mueble', 'decoracion', 'deco', 'www', 'com', 'co', 'instagram', 'tienda', 'fabrica',
+])
+function sinPalabrasDeMarca(texto) {
+  return tokens(normalize(String(texto ?? ''))).filter(w => !PALABRAS_DE_MARCA.has(w)).join(' ')
+}
+
 async function describirPublicacion(mediaId) {
   const vacia = { caption: '', categoria: null, producto: null, descripcion: '', fuente: null, permalink: null }
   if (!mediaId) return vacia
@@ -2903,8 +2913,12 @@ async function describirPublicacion(mediaId) {
       claves.map(clave => ({ clave, nombre: NOMBRES_CATEGORIA[clave] ?? clave })),
     )
     if (!clasif) return res
-    if (clasif.texto_visible) {
-      const p = buscarProductoExacto(clasif.texto_visible)
+    // Sin la marca: el logo "DECASA" de la foto no es el nombre de un producto. Antes
+    // encontraba "BOLSA DECASA TELA" en una publicación de relojes (2026-12-10) y le
+    // mandaba al cliente el catálogo de accesorios.
+    const textoSinMarca = sinPalabrasDeMarca(clasif.texto_visible)
+    if (textoSinMarca) {
+      const p = buscarProductoExacto(textoSinMarca)
       if (p?.subcategoria) return { ...res, categoria: p.subcategoria, producto: p.nombre, descripcion: clasif.descripcion, fuente: 'nombre en la foto' }
     }
     // Varios muebles DISTINTOS en la foto (una sala con sofá, lámpara y reloj): no se sabe

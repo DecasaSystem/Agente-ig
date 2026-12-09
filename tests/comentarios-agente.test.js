@@ -239,8 +239,7 @@ test('si la IA nombra un mueble que nada respalda, o le pone género, se descart
     respuestaIA: { tipo: 'consulta', respuesta_publica: 'Te escribimos 📩', saludo_privado: '¡Hola! Nos alegra que estés interesado en nuestras sillas de comedor.' },
   })
   await a.manejar(comentario('precio?'))
-  assert.doesNotMatch(llamadas.privadas[0], /silla|interesado/)
-  assert.ok(llamadas.privadas[0].includes('x.co/catalogo/reloj'))
+  assert.doesNotMatch(llamadas.privadas[0], /sillas de comedor|interesado/)
 
   const otro = montar({
     publicacion: { categoria: 'relojes', fuente: 'visión' },
@@ -250,14 +249,32 @@ test('si la IA nombra un mueble que nada respalda, o le pone género, se descart
   assert.doesNotMatch(otro.llamadas.privadas[0], /Bienvenido/)
 })
 
-test('sin información de la publicación: no manda un catálogo cualquiera, le pregunta', async () => {
+test('sin información de la publicación: no adivina, pregunta con ejemplos y manda el catálogo general', async () => {
   const { a, llamadas } = montar({
     publicacion: { categoria: null },
     respuestaIA: { tipo: 'consulta', respuesta_publica: 'Te escribimos al interno 📩', saludo_privado: '¡Hola! Te damos la bienvenida a DeCasa 😊' },
   })
   await a.manejar(comentario('precio?'))
-  assert.doesNotMatch(llamadas.privadas[0], /https?:/)
   assert.ok(llamadas.privadas[0].includes('¿Qué fue lo que más te gustó de la publicación?'))
+  assert.match(llamadas.privadas[0], /por ejemplo: sofás, comedores, sillas o relojes/)
+  assert.ok(llamadas.privadas[0].endsWith('todos nuestros catálogos 👇\nhttps://x.co/c'))
+  assert.equal(llamadas.ia[0].lo_que_le_interesa, null)
+})
+
+// Dueño, 2026-12-10: si solo la visión "cree" que es un reloj, no se adivina: se pregunta
+// (con relojes de primer ejemplo) y va el catálogo general, no el de relojes.
+test('lo que solo sospecha la foto: pregunta con ese ejemplo primero y manda el general', async () => {
+  const { a, llamadas } = montar({
+    caption: '✨ Nuevo ✨',
+    publicacion: { categoria: 'relojes', fuente: 'visión', descripcion: 'reloj de pared dorado' },
+    respuestaIA: { tipo: 'consulta', respuesta_publica: 'Te escribimos 📩', saludo_privado: '¡Hola! Qué bueno que te guste nuestro reloj.' },
+  })
+  await a.manejar(comentario('precio?'))
+  const dm = llamadas.privadas[0]
+  assert.match(dm, /por ejemplo: relojes, sofás, comedores o sillas/)
+  assert.ok(dm.includes('https://x.co/c'))
+  assert.ok(!dm.includes('x.co/catalogo/reloj'), 'no manda el catálogo de lo que solo sospecha')
+  assert.doesNotMatch(dm, /nuestro reloj/, 'la IA no puede nombrar lo que el código no confirmó')
   assert.equal(llamadas.ia[0].lo_que_le_interesa, null)
 })
 
@@ -312,6 +329,24 @@ test('describirPublicacion: mira la foto (o la primera del carrusel) y la clasif
     assert.equal(ambiente.categoria, null)
     assert.equal(ambiente.descripcion, 'reloj de pared dorado')
     mueblesEnFoto = 1
+
+    // Caso real (2026-12-10): la visión lee el logo "DECASA" en la foto de un reloj y el
+    // buscador encontraba "BOLSA DECASA TELA". La marca no es el nombre de un producto.
+    agente.setInventarioParaPruebas([
+      { nombre: 'RELOJ DE PARED ANGEL', subcategoria: 'relojes', precio: 880000 },
+      { nombre: 'BOLSA DECASA TELA', subcategoria: 'accesorios', precio: 30000 },
+    ])
+    vision.clasificarImagen = async () => ({ es_mueble: true, categorias: ['relojes'], texto_visible: 'DECASA muebles', descripcion: 'reloj', muebles: 1 })
+    ig.getMediaDetails = async () => ({ caption: '', media_type: 'IMAGE', media_url: 'https://cdn/r.jpg' })
+    const conLogo = await agente.describirPublicacion('M-logo')
+    assert.equal(conLogo.producto, null)
+    assert.equal(conLogo.categoria, 'relojes')
+    assert.equal(conLogo.fuente, 'visión')
+    // Un nombre de verdad escrito en la foto sí cuenta.
+    vision.clasificarImagen = async () => ({ es_mueble: true, categorias: ['relojes'], texto_visible: 'DECASA · Reloj Angel', descripcion: 'reloj', muebles: 1 })
+    const conNombre = await agente.describirPublicacion('M-nombre')
+    assert.equal(conNombre.producto, 'RELOJ DE PARED ANGEL')
+    assert.equal(conNombre.fuente, 'nombre en la foto')
 
     // Sin foto o con error: queda solo el texto, nunca lanza.
     ig.descargarImagenPublica = async () => { throw new Error('403') }
@@ -438,6 +473,12 @@ test('el texto de la publicación le gana a la visión (una foto de ambiente pue
     publicacion: { categoria: 'sofas', fuente: 'visión', descripcion: 'sala con sofá gris y reloj' },
   })
   await a.manejar(comentario('precio'))
+  assert.ok(llamadas.privadas[0].includes('x.co/catalogo/reloj'))
+})
+
+test('si el cliente dice "relojes" se le manda el catálogo de relojes', async () => {
+  const { a, llamadas } = montar({ respuestaIA: CONSULTA, publicacion: { categoria: 'sillas_comedor', fuente: 'visión' } })
+  await a.manejar(comentario('precio de los relojes?'))
   assert.ok(llamadas.privadas[0].includes('x.co/catalogo/reloj'))
 })
 

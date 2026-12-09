@@ -167,6 +167,9 @@ const respaldoSaludo = (empresa) => ({
   ],
 })
 
+// Ejemplos para cuando no se sabe qué le gustó (la sospecha de la foto va de primero).
+const EJEMPLOS_GENERALES = ['sofás', 'comedores', 'sillas', 'relojes', 'camas']
+
 const CIERRES = [
   'Cualquier pregunta que tengas, escríbenos con confianza 😊',
   'Mira con calma y cuéntanos qué te gusta, con gusto te ayudamos 😊',
@@ -309,6 +312,11 @@ function crearAgenteComentarios(deps) {
   //   4. lo que la visión reconoce en la foto (una foto de ambiente puede engañar, por eso
   //      va de último, y si ve varios muebles distintos no decide: ver describirPublicacion).
   // Si nada lo respalda, null: no se adivina, se le pregunta.
+  //
+  // Dueño, 2026-12-10: lo 4 es una SOSPECHA, no un dato. Con ella no se manda el catálogo de
+  // esa categoría ni se nombra el mueble: se le pregunta qué le gustó, con ejemplos (el que
+  // sospecha la visión de primero), y se le manda el catálogo general. Si responde
+  // "relojes", el equipo le manda ese.
   function interesDe(texto, pub) {
     const deTexto = t => respaldo.categoriasDeTexto?.(t) ?? []
     const nombre = clave => nombreCategoria(clave) ?? String(clave).replace(/[_-]+/g, ' ')
@@ -398,7 +406,27 @@ function crearAgenteComentarios(deps) {
     return `${base}\n\nTe cuento que en este momento estamos fuera de horario, pero ${cuando} te respondemos con todo el gusto 🙌`
   }
 
-  function armarPrivado(decision, { interes, yaLeEscribimos, respaldoMuebles }) {
+  // "relojes, sofás, comedores o sillas": lo que la foto parece (si algo) y otros de lo que
+  // vendemos, para que sepa qué escribir.
+  function ejemplosPara(posible) {
+    const lista = [posible?.nombre, ...EJEMPLOS_GENERALES].filter(Boolean).map(x => String(x).toLowerCase())
+    const unicos = [...new Set(lista)].slice(0, 4)
+    return `${unicos.slice(0, -1).join(', ')} o ${unicos[unicos.length - 1]}`
+  }
+
+  // El catálogo general (la portada con todos los de Gestión), si lo hay.
+  function catalogoGeneral() {
+    const c = catalogos?.resolver?.('todos')
+    return c?.url ?? null
+  }
+
+  function preguntaConEjemplos(posible) {
+    const general = catalogoGeneral()
+    return `¿Qué fue lo que más te gustó de la publicación? Cuéntanos, por ejemplo: ${ejemplosPara(posible)}, y te mandamos ese catálogo con fotos y medidas 😊` +
+      (general ? `\n\nMientras tanto, aquí puedes ver todos nuestros catálogos 👇\n${general}` : '')
+  }
+
+  function armarPrivado(decision, { interes, posible = null, yaLeEscribimos, respaldoMuebles }) {
     if (decision.tipo === 'queja') {
       return textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles, 'saludo') ?? elegirAzar(RESPALDO_SALUDO.queja, azar)
     }
@@ -423,9 +451,11 @@ function crearAgenteComentarios(deps) {
     // Sin catálogo que lo respalde no se manda uno cualquiera: se le pregunta, y la
     // conversación sigue (con el equipo).
     if (interes) {
-      return `${saludo}\n\nCuéntanos qué te gustó de ${nombreCat} y con gusto te compartimos fotos, medidas y todos los detalles 😊`
+      const general = catalogoGeneral()
+      return `${saludo}\n\nCuéntanos qué te gustó de ${nombreCat} y con gusto te compartimos fotos, medidas y todos los detalles 😊` +
+        (general ? `\n\nY aquí puedes ver todos nuestros catálogos 👇\n${general}` : '')
     }
-    return `${saludo}\n\n¿Qué fue lo que más te gustó de la publicación? Cuéntanos y con gusto te compartimos fotos, medidas y todos los detalles 😊`
+    return `${saludo}\n\n${preguntaConEjemplos(posible)}`
   }
 
   // ── Filtros que no necesitan base de datos ni modelo ─────────────────────────────
@@ -485,10 +515,14 @@ function crearAgenteComentarios(deps) {
     ])
     const yaLeEscribimos = !!ultimoDm && ahora() - new Date(ultimoDm).getTime() < DIAS_YA_CONTACTADO * 86400000
     const esSorteo = ES_SORTEO.test(normalizar(pub.caption))
-    const interes = interesDe(texto, pub)
+    const candidato = interesDe(texto, pub)
+    // Lo de la visión sola es una sospecha: sirve de ejemplo para la pregunta, nada más.
+    const posible = candidato?.fuente === 'visión' ? candidato : null
+    const interes = posible ? null : candidato
     // Lo único que la IA puede nombrar: lo que dijo el cliente, lo que muestra la
-    // publicación y lo que eligió el código.
-    const respaldoMuebles = [texto, pub.caption, pub.descripcion, pub.producto, interes?.nombre].filter(Boolean).join(' ')
+    // publicación y lo que eligió el código. La descripción de la visión solo cuando hay
+    // algo seguro: si no, la IA terminaría nombrando el mueble que el código no confirmó.
+    const respaldoMuebles = [texto, pub.caption, interes && pub.descripcion, pub.producto, interes?.nombre].filter(Boolean).join(' ')
 
     // En un sorteo, comentar etiquetando amigos es participar: no se responde.
     if (esSorteo && /@[\w.]/.test(texto) && !progreso.decision) {
@@ -507,6 +541,7 @@ function crearAgenteComentarios(deps) {
       await guardar(progreso)
     }
     decision.interes = interes
+    decision.posible = posible
 
     // Dentro de un hilo (alguien le contesta a otro, o a nuestra respuesta) solo se
     // interviene si pregunta algo: agradecerle cada "gracias" sería una cadena sin fin.
@@ -533,9 +568,9 @@ function crearAgenteComentarios(deps) {
         }
         await guardar(progreso)
       } else {
-        const privada = progreso.privada ?? mensajePrivado(decision, { interes, yaLeEscribimos, respaldoMuebles })
+        const privada = progreso.privada ?? mensajePrivado(decision, { interes, posible, yaLeEscribimos, respaldoMuebles })
         progreso.privada = privada
-        log.log?.(`[comentario] le interesa: ${interes ? `${interes.clave} (por ${interes.fuente})` : 'no se sabe → se le pregunta'} · ${commentId}`)
+        log.log?.(`[comentario] le interesa: ${interes ? `${interes.clave} (por ${interes.fuente})` : (posible ? `no se sabe (la foto parece ${posible.clave}) → se le pregunta` : 'no se sabe → se le pregunta')} · ${commentId}`)
         // Se anota como enviado por la IA para que su eco no se lea como un asesor escribiendo.
         if (usuarioId) registrarEnviadoPorIA(usuarioId, privada)
         const r = await ig.enviarRespuestaPrivada(commentId, privada)
