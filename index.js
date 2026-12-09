@@ -2696,7 +2696,9 @@ async function procesarEventos(body) {
     // Comentarios en publicaciones (requiere suscripción al campo 'comments' del webhook).
     for (const change of entry.changes ?? []) {
       if (change.field === 'comments') {
-        const manejar = SOLO_COMENTARIOS ? v => agenteComentarios.manejar(v) : manejarComentario
+        // Modo solo comentarios: a la bandeja (se atiende con un retraso humano y con
+        // reintentos, ver comentarios-agente.js). Modo completo: como antes.
+        const manejar = SOLO_COMENTARIOS ? v => agenteComentarios.recibir(v) : manejarComentario
         await manejar(change.value).catch(e => console.error('[comentario] error:', e.message))
       }
     }
@@ -2894,7 +2896,9 @@ async function describirPublicacion(mediaId) {
       const p = buscarProductoExacto(clasif.texto_visible)
       if (p?.subcategoria) return { ...res, categoria: p.subcategoria, producto: p.nombre, descripcion: clasif.descripcion, fuente: 'nombre en la foto' }
     }
-    if (clasif.es_mueble && clasif.categorias.length) {
+    // Varios muebles DISTINTOS en la foto (una sala con sofá, lámpara y reloj): no se sabe
+    // cuál le gustó, mejor preguntarle que adivinar.
+    if (clasif.es_mueble && clasif.categorias.length && clasif.muebles <= 1) {
       return { ...res, categoria: clasif.categorias[0], descripcion: clasif.descripcion, fuente: 'visión' }
     }
     return { ...res, descripcion: clasif.descripcion }
@@ -2912,12 +2916,43 @@ const agenteComentarios = crearAgenteComentarios({
   ig, db, catalogos, negocio, alertar,
   log: console,
   cuentaPropiaId: () => process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID,
+  cuentaPropiaUsuario: () => negocio.cfg.empresa?.instagram ?? null,
   registrarEnviadoPorIA,
   evento,
   respaldo: { clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, categoriasDeTexto },
   describirPublicacion,
   nombreCategoria: clave => NOMBRES_CATEGORIA[clave] ?? null,
+  loAtiendeElEquipo: usuarioId => equipoLoAtiende(usuarioId),
+  avisarAlEquipo: (usuarioId, datos) => avisarComentarioAlEquipo(usuarioId, datos),
+  retrasoSegundos: () => {
+    const min = Number(process.env.IG_COMENTARIO_RETRASO_MIN ?? 30)
+    const max = Math.max(min, Number(process.env.IG_COMENTARIO_RETRASO_MAX ?? 90))
+    return min + Math.round(Math.random() * (max - min))
+  },
+  maxDmPorHora: Number(process.env.IG_MAX_DM_HORA ?? 60),
 })
+
+// ¿El equipo ya está hablando con esta persona por DM? Tarjeta abierta en Redes, o un
+// asesor le escribió desde Instagram en las últimas horas. Ante la duda (error de la base),
+// sí: mejor no meterle un mensaje automático en medio de una conversación.
+const HORAS_CONVERSACION_ACTIVA = 12
+async function equipoLoAtiende(usuarioId) {
+  if (await db.conversacionAbiertaEnRedes(usuarioId)) return true
+  const humano = await db.getAsesorHumano(usuarioId).catch(() => null)
+  return !!(humano?.ultimoMensajeAt && Date.now() - new Date(humano.ultimoMensajeAt).getTime() < HORAS_CONVERSACION_ACTIVA * 3600000)
+}
+
+// La persona que ya atiende el equipo comentó en otra publicación: el asesor no ve los
+// comentarios en el chat, así que le llega el aviso en Redes. Si ya hay una solicitud
+// pendiente de este cliente, no se crea otra (el asesor la verá al abrirla).
+async function avisarComentarioAlEquipo(usuarioId, { texto, publicacion }) {
+  if (await db.solicitudAsesorPendiente(usuarioId)) return
+  const userInfo = await getUserInfoCache(usuarioId).catch(() => ({}))
+  const dondeComento = publicacion ? ` en la publicación "${publicacion}"` : ' en otra publicación'
+  notificarRedes(usuarioId, userInfo,
+    `Mientras lo atienden por DM, comentó${dondeComento}: "${String(texto).slice(0, 200)}". No se le escribió nada automático; se le respondió "seguimos por el interno".`,
+    'asesor', {})
+}
 
 // Modo solo comentarios: el cliente escribió por DM. Elena no contesta; se guarda lo que
 // dijo y, si nadie del equipo lo tiene todavía, se crea la tarjeta en Redes como si
@@ -3244,6 +3279,7 @@ async function startServer() {
     db.limpiarMidsAntiguos(2).catch(e => console.error('[db] limpieza mids error:', e.message))
     db.purgarMensajesEnviados(30).catch(e => console.error('[db] limpieza mensajes enviados error:', e.message))
     db.limpiarGastoAntiguo().catch(e => console.error('[db] limpieza gasto error:', e.message))
+    db.purgarComentarios(60).catch(e => console.error('[db] limpieza comentarios error:', e.message))
   }, 24 * 60 * 60 * 1000)
 
   // Worker de la cola durable de notificaciones a Redes (reintentos con backoff).
@@ -3266,6 +3302,8 @@ async function startServer() {
   // En modo solo comentarios no: los DM son del equipo y un recordatorio automático se
   // metería en medio de su conversación.
   if (!SOLO_COMENTARIOS) seguimientos.iniciarWorker(depsSeguimientos(), 10)
+  // La bandeja de comentarios: cada 15 s atiende los que ya cumplieron su retraso.
+  if (SOLO_COMENTARIOS) setInterval(() => { agenteComentarios.procesarCola().catch(() => {}) }, 15 * 1000)
   console.log(`[server] modo: ${IG_MODO}${SOLO_COMENTARIOS ? ' (Elena responde comentarios; los DM los atiende el equipo)' : ''}`)
 
   app.listen(PORT, () => {
@@ -3289,7 +3327,7 @@ module.exports = {
   ejecutarTool,
   clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, mensajePrivadoCatalogo,
   manejarComentario,
-  agenteComentarios, anotarDmParaElEquipo, describirPublicacion, avisarAlEquipo, IG_MODO, categoriasDeTexto,
+  agenteComentarios, anotarDmParaElEquipo, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
   _avisosAlEquipo: avisosAlEquipo,
   identificarProductoPorCaption, buscarProductoExacto,
   // Variantes de precio (un producto con varias medidas que valen distinto)

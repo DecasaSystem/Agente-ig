@@ -5,11 +5,11 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 
-const { crearAgenteComentarios, textoSeguro, sinMenciones } = require('../comentarios-agente')
+const { crearAgenteComentarios, textoSeguro, sinMenciones, ErrorReintentable, MAX_INTENTOS } = require('../comentarios-agente')
 const agente = require('../index.js')
 
-function montar({ respuestaIA, fallaIA = false, ultimoDm = null, caption = '', publicacion = null } = {}) {
-  const llamadas = { publicas: [], privadas: [], alertas: [], guardados: [], dms: [], ia: [] }
+function montar({ respuestaIA, fallaIA = false, ultimoDm = null, caption = '', publicacion = null, privado = null, publico = null, extra = {}, db: dbExtra = {} } = {}) {
+  const llamadas = { publicas: [], privadas: [], alertas: [], guardados: [], dms: [], ia: [], avisosEquipo: [] }
   const respondidos = new Set()
   const openai = {
     chat: { completions: { create: async (body) => {
@@ -19,8 +19,17 @@ function montar({ respuestaIA, fallaIA = false, ultimoDm = null, caption = '', p
     } } },
   }
   const ig = {
-    replyToComment: async (id, texto) => { llamadas.publicas.push(texto); return true },
-    sendPrivateReplyToComment: async (id, texto) => { llamadas.privadas.push(texto); return true },
+    // `privado` / `publico`: funciones que deciden qué responde Meta (por defecto, ok).
+    enviarRespuestaPrivada: async (id, texto) => {
+      const r = privado ? await privado(texto) : { ok: true }
+      if (r.ok) llamadas.privadas.push(texto)
+      return r
+    },
+    enviarRespuestaPublica: async (id, texto) => {
+      const r = publico ? await publico(texto) : { ok: true }
+      if (r.ok) llamadas.publicas.push(texto)
+      return r
+    },
     getMediaDetails: async () => ({ caption }),
   }
   const db = {
@@ -28,6 +37,7 @@ function montar({ respuestaIA, fallaIA = false, ultimoDm = null, caption = '', p
     getUltimoDmComentario: async () => ultimoDm,
     registrarDmComentario: async (u) => { llamadas.dms.push(u) },
     guardarMensaje: async (...a) => { llamadas.guardados.push(a) },
+    ...dbExtra,
   }
   const catalogos = {
     disponibles: () => ['comedores', 'sofas', 'camas'],
@@ -64,6 +74,9 @@ function montar({ respuestaIA, fallaIA = false, ultimoDm = null, caption = '', p
     // Lo que "ve" la foto de la publicación (index.js → describirPublicacion).
     ...(publicacion && { describirPublicacion: async () => ({ caption, ...publicacion }) }),
     azar: () => 0,
+    retrasoSegundos: () => 0,
+    avisarAlEquipo: async (u, d) => { llamadas.avisosEquipo.push({ u, ...d }) },
+    ...extra,
   })
   return { a, llamadas, enviadosIA }
 }
@@ -258,8 +271,9 @@ test('describirPublicacion: mira la foto (o la primera del carrusel) y la clasif
   ig.descargarImagenPublica = async (url) => { pedidas.push(url); return { buffer: Buffer.from('x'), contentType: 'image/jpeg' } }
   vision.clasificarImagen = async (_o, _img, cats) => {
     assert.ok(cats.some(c => c.clave === 'relojes'), 'la lista cerrada sale del inventario')
-    return { es_mueble: true, categorias: ['relojes'], texto_visible: '', descripcion: 'reloj de pared dorado' }
+    return { es_mueble: true, categorias: ['relojes'], texto_visible: '', descripcion: 'reloj de pared dorado', muebles: mueblesEnFoto }
   }
+  let mueblesEnFoto = 1
   try {
     ig.getMediaDetails = async () => ({ caption: '', media_type: 'CAROUSEL_ALBUM' })
     const pub = await agente.describirPublicacion('M-car')
@@ -271,6 +285,13 @@ test('describirPublicacion: mira la foto (o la primera del carrusel) y la clasif
     await agente.describirPublicacion('M-video')
     assert.equal(pedidas[1], 'https://cdn/portada.jpg', 'del video se mira la portada')
 
+    // Una foto de ambiente con varios muebles distintos: no decide, se le preguntará.
+    mueblesEnFoto = 3
+    const ambiente = await agente.describirPublicacion('M-sala')
+    assert.equal(ambiente.categoria, null)
+    assert.equal(ambiente.descripcion, 'reloj de pared dorado')
+    mueblesEnFoto = 1
+
     // Sin foto o con error: queda solo el texto, nunca lanza.
     ig.descargarImagenPublica = async () => { throw new Error('403') }
     ig.getMediaDetails = async () => ({ caption: 'Reloj Angel', media_type: 'IMAGE', media_url: 'https://cdn/x.jpg' })
@@ -281,4 +302,169 @@ test('describirPublicacion: mira la foto (o la primera del carrusel) y la clasif
     ig.getMediaDetails = orig.det; ig.getPrimeraImagenCarrusel = orig.car
     ig.descargarImagenPublica = orig.des; vision.clasificarImagen = orig.cla
   }
+})
+
+// ── Fallos y límites (2026-12-10) ─────────────────────────────────────────────
+
+const CONSULTA = { tipo: 'consulta', respuesta_publica: '¡Hola! Ya te escribimos al interno 📩', saludo_privado: '¡Hola! Te damos la bienvenida 😊' }
+
+test('el privado va PRIMERO; si Meta lo rechaza, en público no se dice "ya te escribimos"', async () => {
+  const orden = []
+  const { a, llamadas } = montar({
+    caption: 'Sofá Roma', respuestaIA: CONSULTA,
+    privado: async () => { orden.push('privado'); return { ok: false, reintentable: false, codigo: 10, mensaje: 'no permitido' } },
+    publico: async () => { orden.push('publico'); return { ok: true } },
+  })
+  const r = await a.manejar(comentario('precio?'))
+  assert.deepEqual(orden, ['privado', 'publico'])
+  assert.equal(llamadas.privadas.length, 0)
+  assert.match(llamadas.publicas[0], /[Ee]scríbenos/)
+  assert.doesNotMatch(llamadas.publicas[0], /ya te escribimos/i)
+  assert.equal(r.sinDm, 'escribenos')
+  assert.ok(llamadas.alertas.some(x => /escribir al interno/.test(x.t)))
+})
+
+test('fallo pasajero: se reintenta sin repetir la decisión ni lo ya enviado', async () => {
+  let fallar = true
+  const { a, llamadas } = montar({
+    caption: 'Sofá Roma', respuestaIA: CONSULTA,
+    privado: async () => fallar ? { ok: false, reintentable: true, status: 503, mensaje: 'caído' } : { ok: true },
+  })
+  const progreso = {}
+  const guardar = async (p) => Object.assign(progreso, p)
+  const value = comentario('precio?')
+  await assert.rejects(a.atender(value, { progreso, guardar, ultimoIntento: false }), ErrorReintentable)
+  assert.equal(llamadas.publicas.length, 0, 'sin DM todavía, no se publica nada')
+  assert.ok(progreso.decision, 'la decisión quedó guardada')
+
+  fallar = false
+  await a.atender(value, { progreso, guardar, ultimoIntento: false })
+  assert.equal(llamadas.ia.length, 1, 'no se le volvió a preguntar al modelo')
+  assert.equal(llamadas.privadas.length, 1)
+  assert.equal(llamadas.publicas.length, 1)
+
+  // Un tercer pase (p. ej. el proceso murió antes de marcarlo hecho) no repite nada.
+  await a.atender(value, { progreso, guardar, ultimoIntento: false })
+  assert.equal(llamadas.privadas.length, 1)
+  assert.equal(llamadas.publicas.length, 1)
+})
+
+test('a quien ya atiende el equipo no se le escribe nada automático; el asesor recibe el aviso', async () => {
+  const { a, llamadas } = montar({
+    caption: 'Nuevo reloj Angel', respuestaIA: CONSULTA,
+    extra: { loAtiendeElEquipo: async () => true },
+  })
+  const r = await a.manejar(comentario('precio?'))
+  assert.equal(llamadas.privadas.length, 0)
+  assert.match(llamadas.publicas[0], /interno|privado/)
+  assert.doesNotMatch(llamadas.publicas[0], /ya te escribimos/i)
+  assert.equal(r.sinDm, 'conElEquipo')
+  assert.equal(llamadas.avisosEquipo.length, 1)
+  assert.match(llamadas.avisosEquipo[0].publicacion, /reloj Angel/)
+})
+
+test('un solo DM por persona y publicación, y tope diario por persona', async () => {
+  const yaEnEsta = montar({ caption: 'Sofá', respuestaIA: CONSULTA, db: { yaTieneDmEnPublicacion: async () => true } })
+  await yaEnEsta.a.manejar(comentario('info'))
+  assert.equal(yaEnEsta.llamadas.privadas.length, 0)
+  assert.match(yaEnEsta.llamadas.publicas[0], /[Yy]a (te escribimos|seguimos)/)
+
+  const muchosHoy = montar({ caption: 'Sofá', respuestaIA: CONSULTA, db: { contarDmsComentarios: async ({ usuarioId }) => usuarioId ? 3 : 0 } })
+  await muchosHoy.a.manejar(comentario('info'))
+  assert.equal(muchosHoy.llamadas.privadas.length, 0)
+})
+
+test('tope de DMs por hora: se pide que escriban al interno y se avisa una sola vez', async () => {
+  const { a, llamadas } = montar({
+    caption: 'Sofá', respuestaIA: CONSULTA,
+    db: { contarDmsComentarios: async ({ usuarioId }) => usuarioId ? 0 : 60 },
+  })
+  await a.manejar(comentario('precio'))
+  await a.manejar(comentario('precio'))
+  assert.equal(llamadas.privadas.length, 0)
+  assert.match(llamadas.publicas[0], /[Ee]scríbenos/)
+  assert.equal(llamadas.alertas.filter(x => /Tope/.test(x.t)).length, 1)
+})
+
+test('sorteo: participar etiquetando no se responde; una pregunta de verdad sí', async () => {
+  const { a, llamadas } = montar({ caption: '🎁 ¡GRAN SORTEO! Etiqueta a 3 amigos', respuestaIA: CONSULTA })
+  const r = await a.manejar(comentario('Participo @ana @juan @pedro'))
+  assert.equal(r.motivo, 'participación en sorteo')
+  assert.equal(llamadas.ia.length, 0, 'ni siquiera se le pregunta al modelo')
+
+  await a.manejar(comentario('y cuánto vale el sofá?'))
+  assert.equal(llamadas.ia[0].es_sorteo, true)
+  assert.equal(llamadas.privadas.length, 1)
+})
+
+test('spam: una persona con demasiados comentarios hoy ya no pasa por el modelo', async () => {
+  const { a, llamadas } = montar({ respuestaIA: CONSULTA, db: { contarComentariosUsuario: async () => 11 } })
+  const r = await a.manejar(comentario('precio'))
+  assert.equal(r.motivo, 'demasiados comentarios hoy')
+  assert.equal(llamadas.ia.length, 0)
+})
+
+test('la cuenta propia se reconoce también por el @usuario', async () => {
+  const { a, llamadas } = montar({ respuestaIA: CONSULTA, extra: { cuentaPropiaUsuario: () => '@muebles_decasa' } })
+  const r = await a.manejar({ id: 'p1', text: '¡Gracias por comentar!', from: { id: 'OTRO-ID', username: 'muebles_decasa' }, media: { id: 'M1' } })
+  assert.equal(r.motivo, 'comentario propio')
+  assert.equal(llamadas.ia.length, 0)
+})
+
+test('el texto de la publicación le gana a la visión (una foto de ambiente puede engañar)', async () => {
+  const { a, llamadas } = montar({
+    caption: 'Nuevo reloj de pared ✨', respuestaIA: CONSULTA,
+    publicacion: { categoria: 'sofas', fuente: 'visión', descripcion: 'sala con sofá gris y reloj' },
+  })
+  await a.manejar(comentario('precio'))
+  assert.ok(llamadas.privadas[0].includes('x.co/catalogo/reloj'))
+})
+
+test('bandeja: recibir guarda con retraso, no duplica y avisa del insulto una sola vez', async () => {
+  const cola = new Map()
+  const db = {
+    encolarComentario: async ({ commentId, retrasoSeg }) => {
+      if (cola.has(commentId)) return false
+      cola.set(commentId, { retrasoSeg }); return true
+    },
+    terminarComentario: async () => {},
+  }
+  const { a, llamadas } = montar({ respuestaIA: CONSULTA, db, extra: { retrasoSegundos: () => 45 } })
+  const c = comentario('precio?')
+  assert.deepEqual(await a.recibir(c), { accion: 'en bandeja' })
+  assert.deepEqual(await a.recibir(c), { accion: 'nada', motivo: 'ya recibido' })
+  assert.equal(cola.get(c.id).retrasoSeg, 45)
+  assert.equal(llamadas.publicas.length + llamadas.privadas.length, 0, 'nada se envía en el webhook')
+
+  const h = comentario('son unos estafadores')
+  await a.recibir(h); await a.recibir(h)
+  assert.equal(llamadas.alertas.length, 1)
+})
+
+test('bandeja: el worker reintenta lo pasajero y al final se rinde con alerta', async () => {
+  const filas = []
+  const estados = {}
+  let reintentos = 0
+  const db = {
+    tomarComentariosListos: async () => filas.splice(0),
+    guardarProgresoComentario: async () => {},
+    terminarComentario: async (id, estado) => { estados[id] = estado },
+    reintentarComentario: async () => { reintentos++ },
+  }
+  const { a, llamadas } = montar({
+    caption: 'Sofá', respuestaIA: CONSULTA, db,
+    privado: async () => ({ ok: false, reintentable: true, status: 500, mensaje: 'error interno' }),
+  })
+  const c = comentario('precio?')
+  filas.push({ commentId: c.id, datos: c, progreso: {}, intentos: 0 })
+  await a.procesarCola()
+  assert.equal(reintentos, 1)
+  assert.equal(estados[c.id], undefined)
+
+  // Último intento: ya no se reintenta; se pide en público que escriba y se avisa.
+  filas.push({ commentId: c.id, datos: c, progreso: {}, intentos: MAX_INTENTOS - 1 })
+  await a.procesarCola()
+  assert.equal(estados[c.id], 'hecho')
+  assert.match(llamadas.publicas[0], /[Ee]scríbenos/)
+  assert.ok(llamadas.alertas.some(x => /escribir al interno/.test(x.t)))
 })

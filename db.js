@@ -101,6 +101,30 @@ const MIGRACIONES = [
       veces      INT DEFAULT 1
     )`,
   },
+  // Bandeja de comentarios: cada comentario con su estado y lo que ya se envió, para no
+  // perder ninguno si el proceso se reinicia y para reintentar lo que falle (ver
+  // encolarComentario). Reemplaza a ig_comentarios_respondidos en el modo solo comentarios.
+  {
+    id: 'ig-2026-12-10-comentarios-cola',
+    descripcion: 'tabla ig_comentarios_cola: bandeja durable de comentarios con reintentos y límites',
+    sql: `CREATE TABLE IF NOT EXISTS ig_comentarios_cola (
+      comment_id  VARCHAR(180) PRIMARY KEY,
+      usuario_id  VARCHAR(64) NULL,
+      media_id    VARCHAR(64) NULL,
+      datos       TEXT NOT NULL,
+      progreso    TEXT NULL,
+      estado      VARCHAR(12) NOT NULL DEFAULT 'pendiente',
+      motivo      VARCHAR(200) NULL,
+      intentos    INT NOT NULL DEFAULT 0,
+      dm_enviado  TINYINT NOT NULL DEFAULT 0,
+      proximo     DATETIME NOT NULL,
+      creado      DATETIME DEFAULT CURRENT_TIMESTAMP,
+      actualizado DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_estado (estado, proximo),
+      INDEX idx_usuario (usuario_id, creado),
+      INDEX idx_media (media_id, usuario_id)
+    )`,
+  },
 ]
 
 async function runMigrations() {
@@ -1262,6 +1286,110 @@ async function registrarComentario(commentId) {
   }
 }
 
+// ── Bandeja de comentarios (modo solo comentarios) ────────────────────────────
+// El webhook guarda aquí cada comentario y un worker lo atiende después (con un retraso
+// humano). Antes se marcaba "respondido" ANTES de enviar nada y a Meta ya se le había
+// contestado 200: si Render reiniciaba o fallaba un envío en medio, el comentario quedaba
+// sin respuesta para siempre. Aquí cada paso queda anotado (progreso) y lo que falla se
+// reintenta. Las filas también sirven para los límites (un DM por persona y publicación,
+// tope diario y por hora).
+
+// true si el comentario es nuevo; false si ya estaba (Meta reentrega eventos).
+async function encolarComentario({ commentId, usuarioId, mediaId, datos, retrasoSeg = 0 }) {
+  const [r] = await pool.query(
+    `INSERT IGNORE INTO ig_comentarios_cola (comment_id, usuario_id, media_id, datos, proximo)
+     VALUES (?, ?, ?, ?, NOW() + INTERVAL ? SECOND)`,
+    [commentId, usuarioId, mediaId, JSON.stringify(datos), Math.max(0, Math.round(retrasoSeg))]
+  )
+  return r.affectedRows === 1
+}
+
+// Los que ya toca atender, reservados para este proceso. Un "procesando" de hace más de 5
+// minutos es de un proceso que murió a mitad de camino (redeploy): vuelve a la fila.
+async function tomarComentariosListos(limite = 5) {
+  await pool.query(
+    `UPDATE ig_comentarios_cola SET estado = 'pendiente'
+     WHERE estado = 'procesando' AND actualizado < NOW() - INTERVAL 5 MINUTE`
+  )
+  const [filas] = await pool.query(
+    `SELECT comment_id, datos, progreso, intentos FROM ig_comentarios_cola
+     WHERE estado = 'pendiente' AND proximo <= NOW() ORDER BY proximo LIMIT ?`,
+    [limite]
+  )
+  const tomadas = []
+  for (const f of filas) {
+    const [r] = await pool.query(
+      `UPDATE ig_comentarios_cola SET estado = 'procesando' WHERE comment_id = ? AND estado = 'pendiente'`,
+      [f.comment_id]
+    )
+    if (r.affectedRows !== 1) continue
+    const leer = v => { try { return typeof v === 'string' ? JSON.parse(v) : (v ?? null) } catch { return null } }
+    tomadas.push({ commentId: f.comment_id, datos: leer(f.datos), progreso: leer(f.progreso) ?? {}, intentos: f.intentos })
+  }
+  return tomadas
+}
+
+async function guardarProgresoComentario(commentId, progreso, { dmEnviado = false } = {}) {
+  await pool.query(
+    `UPDATE ig_comentarios_cola SET progreso = ?${dmEnviado ? ', dm_enviado = 1' : ''} WHERE comment_id = ?`,
+    [JSON.stringify(progreso), commentId]
+  )
+}
+
+// estado: 'hecho' | 'omitido' | 'fallido'
+async function terminarComentario(commentId, estado, motivo = null) {
+  await pool.query(
+    `UPDATE ig_comentarios_cola SET estado = ?, motivo = ? WHERE comment_id = ?`,
+    [estado, motivo ? String(motivo).slice(0, 200) : null, commentId]
+  )
+}
+
+async function reintentarComentario(commentId, segundos, motivo = null) {
+  await pool.query(
+    `UPDATE ig_comentarios_cola
+     SET estado = 'pendiente', intentos = intentos + 1, proximo = NOW() + INTERVAL ? SECOND, motivo = ?
+     WHERE comment_id = ?`,
+    [Math.max(1, Math.round(segundos)), motivo ? String(motivo).slice(0, 200) : null, commentId]
+  )
+}
+
+// Para los límites. Cuentan lo que de verdad pasó (dm_enviado), no lo que se intentó.
+async function contarDmsComentarios({ usuarioId = null, horas = 24 } = {}) {
+  const [rows] = await pool.query(
+    `SELECT COUNT(*) AS n FROM ig_comentarios_cola
+     WHERE dm_enviado = 1 AND creado > NOW() - INTERVAL ? HOUR${usuarioId ? ' AND usuario_id = ?' : ''}`,
+    usuarioId ? [horas, usuarioId] : [horas]
+  )
+  return Number(rows[0]?.n ?? 0)
+}
+
+async function yaTieneDmEnPublicacion(usuarioId, mediaId) {
+  if (!usuarioId || !mediaId) return false
+  const [rows] = await pool.query(
+    `SELECT 1 FROM ig_comentarios_cola
+     WHERE usuario_id = ? AND media_id = ? AND dm_enviado = 1 AND creado > NOW() - INTERVAL 30 DAY LIMIT 1`,
+    [usuarioId, mediaId]
+  )
+  return rows.length > 0
+}
+
+// Cuántos comentarios suyos se atendieron en las últimas horas (contra el spam: cada uno
+// cuesta una llamada al modelo).
+async function contarComentariosUsuario(usuarioId, horas = 24) {
+  if (!usuarioId) return 0
+  const [rows] = await pool.query(
+    `SELECT COUNT(*) AS n FROM ig_comentarios_cola
+     WHERE usuario_id = ? AND estado IN ('hecho', 'procesando') AND creado > NOW() - INTERVAL ? HOUR`,
+    [usuarioId, horas]
+  )
+  return Number(rows[0]?.n ?? 0)
+}
+
+async function purgarComentarios(dias = 60) {
+  await pool.query('DELETE FROM ig_comentarios_cola WHERE creado < NOW() - INTERVAL ? DAY', [dias])
+  await pool.query('DELETE FROM ig_comentarios_respondidos WHERE created_at < NOW() - INTERVAL ? DAY', [dias])
+}
+
 // Cuándo se le escribió por última vez al interno a raíz de un comentario (o null).
 async function getUltimoDmComentario(usuarioId) {
   const [rows] = await pool.query('SELECT ultimo FROM ig_comentarios_dm WHERE usuario_id = ?', [usuarioId])
@@ -1395,6 +1523,9 @@ module.exports = {
   registrarComentario,
   getUltimoDmComentario,
   registrarDmComentario,
+  encolarComentario, tomarComentariosListos, guardarProgresoComentario, terminarComentario,
+  reintentarComentario, contarDmsComentarios, yaTieneDmEnPublicacion, contarComentariosUsuario,
+  purgarComentarios,
   registrarEvento,
   getMetricas,
   encolarNotificacion,

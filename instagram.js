@@ -181,6 +181,51 @@ async function replyToComment(commentId, texto) {
   }
 }
 
+// ── Envíos a comentarios con el resultado completo (modo solo comentarios) ────────
+// Las de arriba devuelven true/false. La bandeja de comentarios necesita saber POR QUÉ
+// falló: un fallo pasajero (red, límite de Meta, error interno) se reintenta; uno
+// definitivo (el usuario no recibe mensajes, el comentario ya no existe, ya se le respondió
+// en privado) no, y entonces la respuesta pública cambia a "escríbenos al interno".
+// Códigos: https://developers.facebook.com/docs/graph-api/guides/error-handling
+const CODIGOS_PASAJEROS = new Set([1, 2, 4, 17, 32, 341, 368, 613])
+
+function resultadoDeError(e) {
+  const err = e?.response?.data?.error ?? {}
+  const codigo = err.code ?? null
+  const status = e?.response?.status ?? null
+  const sinRespuesta = !e?.response // timeout o red
+  // 190 = token vencido o sin permiso: no es de este comentario, es de la cuenta. Se
+  // reintenta (puede arreglarse renovando el token) y la alerta la da quien llama.
+  const reintentable = sinRespuesta || status >= 500 || codigo === 190 || CODIGOS_PASAJEROS.has(codigo)
+  return {
+    ok: false, reintentable, codigo, subcodigo: err.error_subcode ?? null, status,
+    mensaje: String(err.message ?? e?.message ?? 'error').slice(0, 200),
+  }
+}
+
+async function enviarRespuestaPrivada(commentId, texto) {
+  try {
+    await axios.post(`${BASE}/me/messages`,
+      { recipient: { comment_id: commentId }, message: { text: String(texto).substring(0, 980) } },
+      { params: { access_token: TOKEN() }, timeout: 15000 }
+    )
+    return { ok: true }
+  } catch (e) {
+    return resultadoDeError(e)
+  }
+}
+
+async function enviarRespuestaPublica(commentId, texto) {
+  try {
+    await axios.post(`${BASE}/${commentId}/replies`, null,
+      { params: { message: String(texto).substring(0, 2000), access_token: TOKEN() }, timeout: 15000 }
+    )
+    return { ok: true }
+  } catch (e) {
+    return resultadoDeError(e)
+  }
+}
+
 function splitMessage(texto, maxLen) {
   if (texto.length <= maxLen) return [texto]
   const chunks = []
@@ -286,4 +331,5 @@ module.exports = {
   downloadMediaToBuffer, getMediaDetails, getPrimeraImagenCarrusel, descargarImagenPublica, getHistoriasActivas, expiracionToken,
   renovarToken, usarToken,
   sendQuickReplies, sendCarousel, sendPrivateReplyToComment, replyToComment,
+  enviarRespuestaPrivada, enviarRespuestaPublica, resultadoDeError,
 }

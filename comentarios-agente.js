@@ -8,8 +8,8 @@
 //      información larga en público.
 //   2. Al que pregunta (producto, ubicación, horario o una queja), le escribe UN mensaje
 //      privado: saludo natural y lo que pidió — el catálogo de lo que le interesó
-//      (deducido del comentario o del texto de la publicación), o las direcciones / el
-//      horario, que pone el código (infoParaDm) — invitándolo a preguntar.
+//      (deducido del comentario, de la foto o del texto de la publicación), o las
+//      direcciones / el horario, que pone el código (infoParaDm) — invitándolo a preguntar.
 //   3. Y ahí se calla: lo que el cliente conteste en el DM lo responde el equipo, sin que
 //      se note el paso de la IA a una persona (por eso nunca dice que es un bot ni usa el
 //      nombre "Elena"). Cuando contesta, index.js (avisarAlEquipo) crea la tarjeta en
@@ -18,6 +18,17 @@
 // La conversación completa por DM (index.js → _handleMessage) sigue intacta: se vuelve a
 // encender con IG_MODO=completo.
 //
+// Cómo llega un comentario (2026-12-10, para que ninguno se pierda ni quede mal):
+//   recibir(value)  → filtros rápidos y a la BANDEJA (ig_comentarios_cola) con un retraso
+//                     humano de 30–90 s. Una respuesta en 2 s delata que es automática.
+//   procesarCola()  → el worker toma los que ya toca y llama a atender(). Cada paso
+//                     (decisión, DM, respuesta pública) queda anotado: un reinicio de Render
+//                     a mitad de camino no repite lo ya enviado ni deja el comentario sin
+//                     respuesta. Lo que falla por algo pasajero se reintenta.
+//   atender()       → PRIMERO el mensaje privado y DESPUÉS la respuesta pública, que dice
+//                     "ya te escribimos" solo si el privado de verdad salió. Si no salió,
+//                     dice "escríbenos al interno" y avisa por Telegram.
+//
 // Por qué IA y no solo reglas, si lo público no se puede deshacer: las reglas dejaban sin
 // respuesta los elogios y contestaban siempre lo mismo (en una publicación con 40
 // comentarios, 40 veces "¡Hola! 😊 Ya te escribimos al privado", que se ve robótico). Para
@@ -25,11 +36,21 @@
 // prompt:
 //   · los insultos y las quejas fuertes se filtran ANTES con reglas y van a una persona;
 //   · el modelo solo elige un tipo de una lista cerrada y escribe una frase corta;
-//   · el texto se revisa (sin cifras, sin "$", sin enlaces, sin @, sin decir que es un bot,
-//     corto) y si no pasa se usa la plantilla de siempre;
-//   · los datos de sedes y horario los pone el código, no el modelo;
-//   · el enlace del catálogo lo pone el código, no el modelo;
+//   · el texto se revisa (sin cifras, "$", enlaces, @, género, muebles sin respaldo, ni
+//     decir que es un bot) y si no pasa se usa una plantilla;
+//   · qué mueble le interesa lo decide el código con algo que lo respalde, no el modelo;
+//   · los datos de sedes y horario y el enlace del catálogo los pone el código;
 //   · si OpenAI falla, se cae a la clasificación por reglas de antes.
+//
+// Límites (contra sorteos, avalanchas y spam):
+//   · un solo DM por persona y publicación, y como mucho MAX_DM_PERSONA_DIA al día;
+//   · como mucho MAX_COMENTARIOS_PERSONA_DIA comentarios de una persona al día pasan por el
+//     modelo; los demás se ignoran;
+//   · en publicaciones de sorteo los comentarios de participación ("participo @ana") no
+//     se responden;
+//   · un tope de DMs por hora para todo (IG_MAX_DM_HORA); al pasarlo, avisa por Telegram.
+//   · a quien ya está hablando con el equipo no se le escribe nada automático: se le
+//     responde "seguimos por el interno" y el asesor recibe el aviso.
 //
 // Todo llega inyectado para poder probarlo sin red ni base de datos.
 
@@ -41,10 +62,19 @@ const DIAS_YA_CONTACTADO = 30
 // Lo que muestra una publicación (texto y foto, que pasa por visión): se mira una vez y se
 // recuerda un día; en una publicación con muchos comentarios no hace falta mirarla cada vez.
 const CACHE_PUBLICACION_MS = 24 * 60 * 60 * 1000
+const MAX_DM_PERSONA_DIA = 3
+const MAX_COMENTARIOS_PERSONA_DIA = 10
+// Reintentos de la bandeja: al minuto, a los 5 y a los 15. Después, se da por perdido y se
+// avisa por Telegram.
+const ESPERAS_REINTENTO_SEG = [60, 300, 900]
+const MAX_INTENTOS = ESPERAS_REINTENTO_SEG.length + 1
 
 const TIPOS = new Set(['consulta', 'elogio', 'ubicacion', 'horario', 'queja', 'ignorar'])
 
 const PALABRAS_DE_BOT = /\b(bot|chatbot|ia|i\.a\.|inteligencia artificial|asistente virtual|asesora virtual|robot|automatic[oa]|soy elena)\b/i
+
+// Publicaciones de sorteo: allá "participo @ana @juan" es participación, no una consulta.
+const ES_SORTEO = /\b(sorteo|sorteamos|concurso|giveaway|rifa|rifamos|dinamica|ganador(a|es)?|participa(r|n)?)\b/
 
 function normalizar(s) {
   return String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
@@ -55,17 +85,22 @@ function sinMenciones(texto) {
   return String(texto ?? '').replace(/@[\w.]+/g, '').trim()
 }
 
-// ¿Se puede publicar este texto debajo del comentario? Las mismas barandas para el
+// Por qué NO se puede publicar un texto (o null si se puede). Las mismas barandas para el
 // mensaje privado, que tampoco debe llevar precios (el enlace lo pone el código).
-function textoSeguro(texto, max) {
+function motivoInseguro(texto, max) {
   const t = String(texto ?? '').trim()
-  if (!t || t.length > max) return null
-  if (/\$|\d{3,}|\d[.,]\d{3}/.test(t)) return null          // precios y cifras
-  if (/\b(mil|millon|millones|pesos|cop|lucas|barato|descuento|promo)\b/i.test(normalizar(t))) return null
-  if (/https?:\/\/|www\.|\.com\b|\.co\b/i.test(t)) return null // enlaces
-  if (/@\w/.test(t)) return null                              // menciones
-  if (PALABRAS_DE_BOT.test(normalizar(t))) return null        // nunca decir que es un bot
-  return t
+  if (!t) return 'vacío'
+  if (t.length > max) return 'largo'
+  if (/\$|\d{3,}|\d[.,]\d{3}/.test(t)) return 'cifras'
+  if (/\b(mil|millon|millones|pesos|cop|lucas|barato|descuento|promo)\b/i.test(normalizar(t))) return 'plata'
+  if (/https?:\/\/|www\.|\.com\b|\.co\b/i.test(t)) return 'enlace'
+  if (/@\w/.test(t)) return 'mención'
+  if (PALABRAS_DE_BOT.test(normalizar(t))) return 'dice que es un bot'
+  return null
+}
+
+function textoSeguro(texto, max) {
+  return motivoInseguro(texto, max) ? null : String(texto).trim()
 }
 
 // Variantes de respaldo para cuando el modelo falla o su texto no pasa la revisión. Varias,
@@ -91,6 +126,27 @@ const RESPALDO_PUBLICO = {
   horario: [
     '¡Hola! 😊 Te escribimos al interno con nuestro horario de atención 🕘',
     '¡Claro! Ya te enviamos el horario por mensaje privado 😊',
+  ],
+}
+
+// Cuando NO se le escribió al interno en esta ocasión, la respuesta pública no puede decir
+// "ya te escribimos". Son textos fijos a propósito: la IA los escribió pensando en el caso
+// normal.
+const PUBLICO_SIN_DM = {
+  // Ya se le había escrito por esta misma publicación (o ya van varios hoy).
+  yaEscrito: [
+    '¡Ya te escribimos al interno! 😊 Revisa tus mensajes 📩',
+    '¡Hola! Ya seguimos por mensaje privado 😊',
+  ],
+  // Lo está atendiendo el equipo por DM: el asesor recibe el aviso.
+  conElEquipo: [
+    '¡Seguimos por el interno! 😊',
+    '¡Hola! Ya te respondemos por mensaje privado 😊',
+  ],
+  // El DM no salió (Meta lo rechazó, tope por hora…): que nos escriba él.
+  escribenos: [
+    '¡Hola! 😊 Escríbenos al interno y con gusto te damos toda la información 📩',
+    '¡Con gusto! Escríbenos por mensaje privado y te contamos todo 😊',
   ],
 }
 
@@ -136,6 +192,9 @@ function mueblesNombrados(texto) {
 // "Interesado", "bienvenida"…: no sabemos si es hombre o mujer.
 const CON_GENERO = /\b(interesad|bienvenid|encantad|querid)[oa]s?\b/
 
+// Errores que se reintentan en la bandeja (un fallo pasajero de Meta o de la red).
+class ErrorReintentable extends Error {}
+
 function construirPromptSistema(negocio) {
   const empresa  = negocio?.nombreEmpresa ?? 'la tienda'
   const sedes    = typeof negocio?.sedesAbiertas === 'function' ? negocio.sedesAbiertas() : []
@@ -154,6 +213,7 @@ function construirPromptSistema(negocio) {
     '- "queja": reclamo, mala experiencia, molestia con un pedido, una entrega o la atención.',
     '- "ignorar": solo etiqueta a otras personas, conversación entre otros usuarios, spam, publicidad de otra cuenta, o algo sin relación con la tienda.',
     'Si dice que le gusta Y pregunta algo, es "consulta".',
+    'Si "es_sorteo" es true, los comentarios para participar ("participo", "yo quiero ganar", "me encantaría ganarlo", etiquetas a amigos) son "ignorar"; solo las preguntas de verdad (precio, dónde quedan, cómo comprar) se clasifican normal.',
     '',
     '"respuesta_publica" (va debajo del comentario y la lee todo el mundo):',
     '- Una o dos frases cortas (máximo 200 caracteres), con uno o dos emojis. Varía la redacción, no uses siempre la misma frase.',
@@ -180,6 +240,9 @@ function crearAgenteComentarios(deps) {
     ig, db, catalogos, negocio,
     alertar = () => {}, log = console,
     cuentaPropiaId = () => null,
+    // @usuario de la cuenta del negocio: segunda forma de reconocer los comentarios
+    // propios, por si el id del webhook no coincide con el configurado.
+    cuentaPropiaUsuario = () => null,
     registrarEnviadoPorIA = () => {},
     evento = () => {},
     // Lo de antes (index.js): se usa si la IA falla.
@@ -191,6 +254,11 @@ function crearAgenteComentarios(deps) {
       return { caption: String(d?.caption ?? '').slice(0, 600), categoria: null, producto: null, descripcion: '', fuente: null }
     },
     nombreCategoria = () => null,
+    // ¿El equipo ya está hablando con esta persona por DM? (tarjeta abierta en Redes o un
+    // asesor le escribió hace poco). Si sí, no se le manda nada automático.
+    loAtiendeElEquipo = async () => false,
+    // Avisar al asesor que la persona que ya atiende comentó en otra publicación.
+    avisarAlEquipo = async () => {},
     // Lo que va en el DM de ubicación y horario. Hoy sale de negocio.json; cuando el
     // sistema de ventas tenga esa información, se cambia solo esta función.
     infoParaDm = (tipo) => tipo === 'ubicacion'
@@ -198,50 +266,64 @@ function crearAgenteComentarios(deps) {
       : tipo === 'horario'
         ? (negocio?.horarioPublico ? `Nuestro horario de atención 🕘\n${negocio.horarioPublico}` : null)
         : null,
+    // Retraso humano antes de responder (segundos). En las pruebas, 0.
+    retrasoSegundos = () => 30 + Math.round(Math.random() * 60),
+    maxDmPorHora = 60,
     azar = Math.random,
     ahora = () => Date.now(),
   } = deps
 
   const promptSistema = construirPromptSistema(negocio)
   const RESPALDO_SALUDO = respaldoSaludo(negocio?.nombreEmpresa ?? 'nuestra tienda')
-  const publicaciones = new Map() // mediaId -> { datos, ts }
+  const publicaciones = new Map() // mediaId -> { promesa, ts }
+  let ultimoAvisoTope = 0
 
   // Una publicación se mira una sola vez (la foto pasa por visión): con 40 comentarios en
-  // la misma publicación no se paga 40 veces.
-  async function publicacionDe(mediaId) {
+  // la misma publicación no se paga 40 veces. Se guarda la PROMESA, así diez comentarios
+  // que llegan a la vez a una publicación nueva esperan la misma mirada.
+  function publicacionDe(mediaId) {
     const vacia = { caption: '', categoria: null, producto: null, descripcion: '', fuente: null }
-    if (!mediaId) return vacia
+    if (!mediaId) return Promise.resolve(vacia)
     const guardada = publicaciones.get(mediaId)
-    if (guardada && ahora() - guardada.ts < CACHE_PUBLICACION_MS) return guardada.datos
-    const datos = { ...vacia, ...(await describirPublicacion(mediaId).catch(() => null) ?? {}) }
-    publicaciones.set(mediaId, { datos, ts: ahora() })
+    if (guardada && ahora() - guardada.ts < CACHE_PUBLICACION_MS) return guardada.promesa
+    const promesa = Promise.resolve()
+      .then(() => describirPublicacion(mediaId))
+      .then(d => ({ ...vacia, ...(d ?? {}) }))
+      .catch(() => vacia)
+    publicaciones.set(mediaId, { promesa, ts: ahora() })
     if (publicaciones.size > 300) publicaciones.delete(publicaciones.keys().next().value)
-    return datos
+    return promesa
   }
 
-  // Qué le interesa, decidido por el CÓDIGO con algo que lo respalde, en este orden:
+  // Qué le interesa, decidido por el CÓDIGO con algo que lo respalde, de lo más seguro a lo
+  // menos:
   //   1. lo que el cliente nombra en su comentario ("¿tienen espejos?" en un reloj → espejos);
-  //   2. lo que se ve en la foto de la publicación (producto exacto o visión);
-  //   3. lo que dice el texto de la publicación.
+  //   2. la foto exacta de un producto del catálogo (o su nombre escrito en la foto);
+  //   3. lo que dice el texto de la publicación ("Nuevo reloj Angel");
+  //   4. lo que la visión reconoce en la foto (una foto de ambiente puede engañar, por eso
+  //      va de último, y si ve varios muebles distintos no decide: ver describirPublicacion).
   // Si nada lo respalda, null: no se adivina, se le pregunta.
   function interesDe(texto, pub) {
     const deTexto = t => respaldo.categoriasDeTexto?.(t) ?? []
     const nombre = clave => nombreCategoria(clave) ?? String(clave).replace(/[_-]+/g, ' ')
     const delComentario = deTexto(texto)[0]
     if (delComentario) return { clave: delComentario, nombre: nombre(delComentario), producto: null, fuente: 'comentario' }
-    if (pub.categoria) return { clave: pub.categoria, nombre: nombre(pub.categoria), producto: pub.producto ?? null, fuente: pub.fuente ?? 'foto' }
+    const exacta = pub.categoria && pub.fuente !== 'visión'
+    if (exacta) return { clave: pub.categoria, nombre: nombre(pub.categoria), producto: pub.producto ?? null, fuente: pub.fuente ?? 'foto' }
     const delCaption = deTexto(pub.caption)[0]
     if (delCaption) return { clave: delCaption, nombre: nombre(delCaption), producto: null, fuente: 'texto de la publicación' }
+    if (pub.categoria) return { clave: pub.categoria, nombre: nombre(pub.categoria), producto: pub.producto ?? null, fuente: 'visión' }
     return null
   }
 
-  async function decidirConIA({ texto, pub, interes, yaLeEscribimos, esRespuestaEnHilo }) {
+  async function decidirConIA({ texto, pub, interes, yaLeEscribimos, esRespuestaEnHilo, esSorteo }) {
     const usuario = JSON.stringify({
       comentario: texto,
       texto_de_la_publicacion: pub.caption || '(sin texto)',
       lo_que_le_interesa: interes ? (interes.producto ? `${interes.nombre} (${interes.producto})` : interes.nombre) : null,
       ya_le_escribimos: yaLeEscribimos,
       es_respuesta_dentro_de_un_hilo: esRespuestaEnHilo,
+      es_sorteo: esSorteo,
     })
     const r = await openai.chat.completions.create({
       model: modelo,
@@ -274,21 +356,24 @@ function crearAgenteComentarios(deps) {
   }
 
   // Un texto de la IA solo se usa si además de ser seguro no le pone género al cliente ni
-  // nombra un mueble que nada respalda.
-  function textoValido(textoIA, max, respaldoMuebles) {
-    const t = textoSeguro(textoIA, max)
-    if (!t) return null
-    // "te damos la bienvenida" sí es neutro: se quita antes de mirar.
-    if (CON_GENERO.test(normalizar(t).replace(/\b(la|una|tu|su) bienvenida\b/g, ''))) return null
-    const permitidos = new Set(mueblesNombrados(respaldoMuebles))
-    if (mueblesNombrados(t).some(m => !permitidos.has(m))) return null
+  // nombra un mueble que nada respalda. Cuando se descarta, queda en el log el porqué: así
+  // se ve si el prompt necesita ajuste (si se descarta mucho, se ve robótico).
+  function textoValido(textoIA, max, respaldoMuebles, que) {
+    if (!textoIA) return null
+    let motivo = motivoInseguro(textoIA, max)
+    const t = String(textoIA).trim()
+    if (!motivo && CON_GENERO.test(normalizar(t).replace(/\b(la|una|tu|su) bienvenida\b/g, ''))) motivo = 'género'
+    if (!motivo) {
+      const permitidos = new Set(mueblesNombrados(respaldoMuebles))
+      const sobran = mueblesNombrados(t).filter(m => !permitidos.has(m))
+      if (sobran.length) motivo = `nombra ${sobran.join(', ')} sin respaldo`
+    }
+    if (motivo) {
+      log.info?.(`[comentario] texto de la IA descartado (${que}: ${motivo}): "${t.slice(0, 120)}"`)
+      evento(null, 'comentario_texto_descartado', `${que}: ${motivo}`)
+      return null
+    }
     return t
-  }
-
-  function textoPublico(decision, respaldoMuebles) {
-    const { tipo } = decision
-    if (!RESPALDO_PUBLICO[tipo]) return null
-    return textoValido(decision.respuestaPublica, MAX_PUBLICA, respaldoMuebles) ?? elegirAzar(RESPALDO_PUBLICO[tipo], azar)
   }
 
   function catalogoDe(interes) {
@@ -299,9 +384,9 @@ function crearAgenteComentarios(deps) {
 
   function mensajePrivado(decision, { interes, yaLeEscribimos, respaldoMuebles }) {
     if (decision.tipo === 'queja') {
-      return textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles) ?? elegirAzar(RESPALDO_SALUDO.queja, azar)
+      return textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles, 'saludo') ?? elegirAzar(RESPALDO_SALUDO.queja, azar)
     }
-    const saludo = textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles)
+    const saludo = textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles, 'saludo')
       ?? elegirAzar(yaLeEscribimos ? RESPALDO_SALUDO.deNuevo : RESPALDO_SALUDO.nuevo, azar)
     const cat = catalogoDe(interes)
     const nombreCat = interes ? String(interes.nombre).toLowerCase() : ''
@@ -327,50 +412,80 @@ function crearAgenteComentarios(deps) {
     return `${saludo}\n\n¿Qué fue lo que más te gustó de la publicación? Cuéntanos y con gusto te compartimos fotos, medidas y todos los detalles 😊`
   }
 
-  async function manejar(value) {
+  // ── Filtros que no necesitan base de datos ni modelo ─────────────────────────────
+  function filtrar(value) {
     const commentId = value?.id
     const texto     = String(value?.text ?? '')
     const usuarioId = value?.from?.id ?? null
     const usuario   = value?.from?.username ?? null
     const mediaId   = value?.media?.id ?? null
-    const enHilo    = !!value?.parent_id
+    const info = { commentId, texto, usuarioId, usuario, mediaId, enHilo: !!value?.parent_id }
 
-    if (!commentId) return { accion: 'nada', motivo: 'sin id' }
-    if (usuarioId && usuarioId === cuentaPropiaId()) return { accion: 'nada', motivo: 'comentario propio' }
-
+    if (!commentId) return { ...info, motivo: 'sin id' }
+    const propio = cuentaPropiaUsuario()
+    if ((usuarioId && usuarioId === cuentaPropiaId()) ||
+        (usuario && propio && normalizar(usuario) === normalizar(String(propio).replace(/^@/, '')))) {
+      return { ...info, motivo: 'comentario propio' }
+    }
     // Solo etiquetas a amigos ("@maria mira"): no hay nada que contestar.
     if (!sinMenciones(texto).replace(/[^\p{L}\p{N}\p{Extended_Pictographic}]/gu, '')) {
-      return { accion: 'nada', motivo: 'solo menciones' }
+      return { ...info, motivo: 'solo menciones' }
     }
-
     // Insultos o acusaciones: nada en automático, lo ve una persona. Discutir en público
     // solo alimenta el hilo.
-    if (respaldo.comentarioEsHostil?.(texto)) {
-      alertar('Comentario negativo en Instagram', `@${usuario ?? usuarioId}: "${texto.slice(0, 300)}" — no se respondió en automático, revisarlo.`)
-      log.info?.('[comentario] hostil, se deja a una persona', commentId)
-      return { accion: 'nada', motivo: 'hostil' }
-    }
+    if (respaldo.comentarioEsHostil?.(texto)) return { ...info, motivo: 'hostil' }
+    return { ...info, motivo: null }
+  }
 
-    // Una sola respuesta por comentario (Meta lo exige; evita doble respuesta si el webhook
-    // reentrega el evento). Se marca antes de gastar en el modelo.
-    if (!(await db.registrarComentario(commentId))) return { accion: 'nada', motivo: 'ya respondido' }
+  function alertarHostil(f) {
+    alertar('Comentario negativo en Instagram', `@${f.usuario ?? f.usuarioId}: "${f.texto.slice(0, 300)}" — no se respondió en automático, revisarlo.`)
+    log.info?.('[comentario] hostil, se deja a una persona', f.commentId)
+  }
+
+  // ── El trabajo de verdad ─────────────────────────────────────────────────────
+  // `progreso` es lo que ya se hizo en un intento anterior (decisión, DM, pública) y
+  // `guardar` lo anota. `ultimoIntento`: si es el último, un fallo ya no se reintenta.
+  async function atender(value, { progreso = {}, guardar = async () => {}, ultimoIntento = true } = {}) {
+    const f = filtrar(value)
+    if (f.motivo) {
+      if (f.motivo === 'hostil') alertarHostil(f)
+      return { accion: 'nada', motivo: f.motivo }
+    }
+    const { commentId, texto, usuarioId, usuario, mediaId, enHilo } = f
+
+    // Spam: una persona que comenta sin parar no puede costar una llamada al modelo por
+    // comentario. Solo se mira la primera vez (no en un reintento).
+    if (!progreso.decision && usuarioId && db.contarComentariosUsuario) {
+      const hoy = await db.contarComentariosUsuario(usuarioId, 24).catch(() => 0)
+      if (hoy > MAX_COMENTARIOS_PERSONA_DIA) return { accion: 'nada', motivo: 'demasiados comentarios hoy' }
+    }
 
     const [pub, ultimoDm] = await Promise.all([
       publicacionDe(mediaId),
       usuarioId ? db.getUltimoDmComentario(usuarioId).catch(() => null) : null,
     ])
     const yaLeEscribimos = !!ultimoDm && ahora() - new Date(ultimoDm).getTime() < DIAS_YA_CONTACTADO * 86400000
+    const esSorteo = ES_SORTEO.test(normalizar(pub.caption))
     const interes = interesDe(texto, pub)
     // Lo único que la IA puede nombrar: lo que dijo el cliente, lo que muestra la
     // publicación y lo que eligió el código.
     const respaldoMuebles = [texto, pub.caption, pub.descripcion, pub.producto, interes?.nombre].filter(Boolean).join(' ')
 
-    let decision
-    try {
-      decision = await decidirConIA({ texto, pub, interes, yaLeEscribimos, esRespuestaEnHilo: enHilo })
-    } catch (e) {
-      log.warn?.('[comentario] la IA no respondió, se usan las reglas:', e.message)
-      decision = decidirPorReglas(texto)
+    // En un sorteo, comentar etiquetando amigos es participar: no se responde.
+    if (esSorteo && /@[\w.]/.test(texto) && !progreso.decision) {
+      return { accion: 'nada', motivo: 'participación en sorteo' }
+    }
+
+    let decision = progreso.decision
+    if (!decision) {
+      try {
+        decision = await decidirConIA({ texto, pub, interes, yaLeEscribimos, esRespuestaEnHilo: enHilo, esSorteo })
+      } catch (e) {
+        log.warn?.('[comentario] la IA no respondió, se usan las reglas:', e.message)
+        decision = decidirPorReglas(texto)
+      }
+      progreso.decision = decision
+      await guardar(progreso)
     }
     decision.interes = interes
 
@@ -381,43 +496,183 @@ function crearAgenteComentarios(deps) {
     }
     if (decision.tipo === 'ignorar') return { accion: 'nada', motivo: 'ignorar', decision }
 
-    if (decision.tipo === 'queja') {
-      alertar('Queja en un comentario de Instagram', `@${usuario ?? usuarioId}: "${texto.slice(0, 300)}" — se le escribió al interno, falta que una persona la atienda.`)
+    if (decision.tipo === 'queja' && !progreso.quejaAvisada) {
+      alertar('Queja en un comentario de Instagram', `@${usuario ?? usuarioId}: "${texto.slice(0, 300)}" — falta que una persona la atienda.`)
+      progreso.quejaAvisada = true
     }
 
-    const resultado = { accion: 'respondido', decision, publica: null, privada: null }
+    const resultado = { accion: 'respondido', decision, publica: null, privada: null, sinDm: null }
 
-    const publica = textoPublico(decision, respaldoMuebles)
-    if (publica) {
-      const ok = await ig.replyToComment(commentId, publica)
-      resultado.publica = ok ? publica : null
-      log.log?.(`[comentario] pública (${decision.tipo}, ${decision.fuente}) ${ok ? 'enviada' : 'FALLÓ'} · ${commentId}`)
-    }
-
-    if (CON_DM.has(decision.tipo)) {
-      const privada = mensajePrivado(decision, { interes, yaLeEscribimos, respaldoMuebles })
-      log.log?.(`[comentario] le interesa: ${interes ? `${interes.clave} (por ${interes.fuente})` : 'no se sabe → se le pregunta'} · ${commentId}`)
-      // Se anota como enviado por la IA para que su eco no se lea como un asesor escribiendo.
-      if (usuarioId) registrarEnviadoPorIA(usuarioId, privada)
-      const ok = await ig.sendPrivateReplyToComment(commentId, privada)
-      resultado.privada = ok ? privada : null
-      log.log?.(`[comentario] privado ${ok ? 'enviado' : 'FALLÓ'} · ${commentId}`)
-      if (ok && usuarioId) {
-        await db.registrarDmComentario(usuarioId).catch(() => {})
-        // Queda en el historial del cliente: la tarjeta de Redes lo muestra y, si algún día
-        // se enciende la conversación completa, Elena sabe por dónde llegó.
-        const queEra = pub.producto || pub.caption.replace(/\s+/g, ' ').slice(0, 80) || (interes?.nombre ?? '')
-        const publicacion = queEra ? ` "${queEra}"` : ''
-        await db.guardarMensaje(usuarioId, 'user', `[Comentó en la publicación${publicacion}] ${texto}`).catch(() => {})
-        await db.guardarMensaje(usuarioId, 'assistant', privada).catch(() => {})
-        evento(usuarioId, 'comentario_a_dm', { tipo: decision.tipo, categoria: interes?.clave ?? null })
+    // 1) PRIMERO el mensaje privado: la respuesta pública depende de si de verdad salió.
+    let publicaElegida = null
+    if (CON_DM.has(decision.tipo) && !progreso.dmOk && !progreso.sinDm) {
+      const sinDm = await motivoParaNoEscribir({ usuarioId, mediaId })
+      if (sinDm) {
+        progreso.sinDm = sinDm
+        if (sinDm === 'conElEquipo') {
+          await avisarAlEquipo(usuarioId, { texto, publicacion: pub.producto || pub.caption.replace(/\s+/g, ' ').slice(0, 80) }).catch(() => {})
+        }
+        await guardar(progreso)
+      } else {
+        const privada = progreso.privada ?? mensajePrivado(decision, { interes, yaLeEscribimos, respaldoMuebles })
+        progreso.privada = privada
+        log.log?.(`[comentario] le interesa: ${interes ? `${interes.clave} (por ${interes.fuente})` : 'no se sabe → se le pregunta'} · ${commentId}`)
+        // Se anota como enviado por la IA para que su eco no se lea como un asesor escribiendo.
+        if (usuarioId) registrarEnviadoPorIA(usuarioId, privada)
+        const r = await ig.enviarRespuestaPrivada(commentId, privada)
+        if (r.ok) {
+          progreso.dmOk = true
+          await guardar(progreso, { dmEnviado: true })
+          log.log?.(`[comentario] privado enviado · ${commentId}`)
+          if (usuarioId) await anotarDm(usuarioId, { texto, pub, interes, privada, decision })
+        } else if (r.reintentable && !ultimoIntento) {
+          await guardar(progreso)
+          throw new ErrorReintentable(`privado: ${r.codigo ?? r.status ?? ''} ${r.mensaje}`)
+        } else {
+          progreso.sinDm = 'escribenos'
+          await guardar(progreso)
+          alertar('No se pudo escribir al interno por un comentario',
+            `@${usuario ?? usuarioId}: "${texto.slice(0, 200)}" — Meta respondió ${r.codigo ?? r.status ?? '?'} (${r.mensaje}). En público se le pidió que escriba al interno.`)
+        }
       }
     }
+    if (progreso.dmOk) resultado.privada = progreso.privada
+    resultado.sinDm = progreso.sinDm ?? null
+
+    // 2) La respuesta pública, según lo que pasó con el privado.
+    if (!progreso.publicaOk) {
+      if (progreso.sinDm) {
+        publicaElegida = elegirAzar(PUBLICO_SIN_DM[progreso.sinDm], azar)
+      } else if (RESPALDO_PUBLICO[decision.tipo]) {
+        publicaElegida = textoValido(decision.respuestaPublica, MAX_PUBLICA, respaldoMuebles, 'pública')
+          ?? elegirAzar(RESPALDO_PUBLICO[decision.tipo], azar)
+      }
+      if (publicaElegida) {
+        const r = await ig.enviarRespuestaPublica(commentId, publicaElegida)
+        if (r.ok) {
+          progreso.publicaOk = true
+          progreso.publica = publicaElegida
+          await guardar(progreso)
+        } else if (r.reintentable && !ultimoIntento) {
+          await guardar(progreso)
+          throw new ErrorReintentable(`pública: ${r.codigo ?? r.status ?? ''} ${r.mensaje}`)
+        } else {
+          alertar('No se pudo responder un comentario', `@${usuario ?? usuarioId}: "${texto.slice(0, 200)}" — Meta respondió ${r.codigo ?? r.status ?? '?'} (${r.mensaje}).`)
+        }
+        log.log?.(`[comentario] pública (${decision.tipo}, ${decision.fuente}${progreso.sinDm ? `, sin DM: ${progreso.sinDm}` : ''}) ${r.ok ? 'enviada' : 'FALLÓ'} · ${commentId}`)
+      }
+    }
+    resultado.publica = progreso.publica ?? null
+    evento(usuarioId, 'comentario', JSON.stringify({ tipo: decision.tipo, dm: !!progreso.dmOk, sinDm: progreso.sinDm ?? null, categoria: interes?.clave ?? null }))
     return resultado
   }
 
-  return { manejar }
+  // ¿Por qué NO escribirle al interno esta vez? null = sí se le escribe.
+  async function motivoParaNoEscribir({ usuarioId, mediaId }) {
+    if (usuarioId && await loAtiendeElEquipo(usuarioId).catch(() => false)) return 'conElEquipo'
+    if (usuarioId && db.yaTieneDmEnPublicacion && await db.yaTieneDmEnPublicacion(usuarioId, mediaId).catch(() => false)) return 'yaEscrito'
+    if (usuarioId && db.contarDmsComentarios) {
+      const suyos = await db.contarDmsComentarios({ usuarioId, horas: 24 }).catch(() => 0)
+      if (suyos >= MAX_DM_PERSONA_DIA) return 'yaEscrito'
+    }
+    if (db.contarDmsComentarios && maxDmPorHora > 0) {
+      const enLaHora = await db.contarDmsComentarios({ horas: 1 }).catch(() => 0)
+      if (enLaHora >= maxDmPorHora) {
+        if (ahora() - ultimoAvisoTope > 60 * 60 * 1000) {
+          ultimoAvisoTope = ahora()
+          alertar('Tope de mensajes por comentarios', `Ya van ${enLaHora} mensajes privados en la última hora (tope ${maxDmPorHora}). Mientras tanto, en público se les pide que escriban al interno. ¿Es un sorteo o algo se volvió viral? Se cambia con IG_MAX_DM_HORA.`)
+        }
+        return 'escribenos'
+      }
+    }
+    return null
+  }
 
+  async function anotarDm(usuarioId, { texto, pub, interes, privada, decision }) {
+    await db.registrarDmComentario(usuarioId).catch(() => {})
+    // Queda en el historial del cliente: la tarjeta de Redes lo muestra y, si algún día
+    // se enciende la conversación completa, Elena sabe por dónde llegó.
+    const queEra = pub.producto || pub.caption.replace(/\s+/g, ' ').slice(0, 80) || (interes?.nombre ?? '')
+    const publicacion = queEra ? ` "${queEra}"` : ''
+    await db.guardarMensaje(usuarioId, 'user', `[Comentó en la publicación${publicacion}] ${texto}`).catch(() => {})
+    await db.guardarMensaje(usuarioId, 'assistant', privada).catch(() => {})
+    evento(usuarioId, 'comentario_a_dm', JSON.stringify({ tipo: decision.tipo, categoria: interes?.clave ?? null }))
+  }
+
+  // ── Entrada desde el webhook: a la bandeja ───────────────────────────────────────
+  async function recibir(value) {
+    const f = filtrar(value)
+    if (f.motivo) {
+      if (f.motivo === 'hostil') {
+        // Se anota igual, para no avisar dos veces si Meta reentrega el evento.
+        const nuevo = await db.encolarComentario({ commentId: f.commentId, usuarioId: f.usuarioId, mediaId: f.mediaId, datos: value })
+          .then(n => { if (n) db.terminarComentario(f.commentId, 'omitido', 'hostil').catch(() => {}); return n })
+          .catch(() => true)
+        if (nuevo) alertarHostil(f)
+      }
+      return { accion: 'nada', motivo: f.motivo }
+    }
+    try {
+      const nuevo = await db.encolarComentario({
+        commentId: f.commentId, usuarioId: f.usuarioId, mediaId: f.mediaId, datos: value, retrasoSeg: retrasoSegundos(),
+      })
+      return nuevo ? { accion: 'en bandeja' } : { accion: 'nada', motivo: 'ya recibido' }
+    } catch (e) {
+      // Sin base no hay bandeja: se atiende en el momento, como antes, para no perderlo.
+      log.warn?.('[comentario] no se pudo guardar en la bandeja, se atiende ya:', e.message)
+      return manejar(value)
+    }
+  }
+
+  // ── El worker: atiende lo que ya toca ───────────────────────────────────────────
+  let trabajando = false
+  async function procesarCola({ limite = 5 } = {}) {
+    if (trabajando) return 0
+    trabajando = true
+    let atendidos = 0
+    try {
+      const filas = await db.tomarComentariosListos(limite)
+      for (const fila of filas) {
+        const progreso = fila.progreso ?? {}
+        const ultimoIntento = fila.intentos + 1 >= MAX_INTENTOS
+        try {
+          const r = await atender(fila.datos, {
+            progreso,
+            guardar: (p, opciones) => db.guardarProgresoComentario(fila.commentId, p, opciones),
+            ultimoIntento,
+          })
+          await db.terminarComentario(fila.commentId, r.accion === 'respondido' ? 'hecho' : 'omitido', r.motivo ?? null)
+        } catch (e) {
+          if (!ultimoIntento) {
+            const espera = ESPERAS_REINTENTO_SEG[fila.intentos] ?? ESPERAS_REINTENTO_SEG.at(-1)
+            log.warn?.(`[comentario] ${fila.commentId} falló (${e.message}), se reintenta en ${espera} s`)
+            await db.reintentarComentario(fila.commentId, espera, e.message).catch(() => {})
+          } else {
+            await db.terminarComentario(fila.commentId, 'fallido', e.message).catch(() => {})
+            alertar('Comentario sin atender', `${fila.commentId}: ${e.message}. Se intentó ${MAX_INTENTOS} veces; revisarlo a mano en Instagram.`)
+          }
+        }
+        atendidos++
+      }
+    } catch (e) {
+      log.warn?.('[comentario] la bandeja no respondió:', e.message)
+    } finally {
+      trabajando = false
+    }
+    return atendidos
+  }
+
+  // Atender en el momento, sin bandeja (si la base no deja encolar, y en las pruebas).
+  async function manejar(value) {
+    const f = filtrar(value)
+    if (!f.motivo && !(await db.registrarComentario(f.commentId))) return { accion: 'nada', motivo: 'ya respondido' }
+    return atender(value)
+  }
+
+  return { recibir, procesarCola, manejar, atender, filtrar }
 }
 
-module.exports = { crearAgenteComentarios, textoSeguro, sinMenciones, construirPromptSistema, mueblesNombrados }
+module.exports = {
+  crearAgenteComentarios, textoSeguro, motivoInseguro, sinMenciones, construirPromptSistema, mueblesNombrados,
+  ErrorReintentable, MAX_INTENTOS,
+}
