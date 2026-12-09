@@ -1206,6 +1206,31 @@ async function contarConversacionesRecientes(horas = 2) {
   return rows[0]?.n ?? 0
 }
 
+// Último mensaje de un CLIENTE: un DM o un comentario. En modo "solo comentarios" casi
+// todo lo que llega son comentarios, así que contar solo los DM daría falsas alarmas.
+async function ultimaActividadClientes() {
+  const [[dm]] = await pool.query("SELECT MAX(created_at) AS t FROM ig_conversaciones WHERE role = 'user'")
+  const [[com]] = await pool.query('SELECT MAX(creado) AS t FROM ig_comentarios_cola')
+  const fechas = [dm.t, com.t].filter(Boolean).map(f => new Date(f))
+  return fechas.length ? new Date(Math.max(...fechas)) : null
+}
+
+// Líneas del resumen de los lunes (últimos 7 días).
+async function resumenSemana() {
+  const e = await getEmbudoComentarios(7)
+  const [[dm]] = await pool.query(
+    "SELECT COUNT(DISTINCT instagram_psid) AS n FROM ig_conversaciones WHERE role = 'user' AND content NOT LIKE '[Comentó%' AND created_at > NOW() - INTERVAL 7 DAY")
+  const [[t]] = await pool.query(
+    "SELECT COUNT(*) AS n, SUM(estado = 'pendiente') AS sin_tomar FROM conversaciones_wa WHERE telefono LIKE 'ig\\_%' AND created_at > NOW() - INTERVAL 7 DAY")
+  const n = v => Number(v ?? 0)
+  return [
+    `Comentarios recibidos: ${e.recibidos} · respondidos: ${e.respondidos} · con mensaje privado: ${e.con_dm}`,
+    `Contestaron el mensaje privado: ${e.contestaron_el_dm}${e.fallidos ? ` · fallaron: ${e.fallidos}` : ''}`,
+    `Personas que escribieron por DM: ${n(dm.n)}`,
+    `Tarjetas enviadas a Redes: ${n(t.n)}${n(t.sin_tomar) ? ` (${n(t.sin_tomar)} siguen sin tomar)` : ''}`,
+  ]
+}
+
 // Notificaciones al sistema de ventas que llevan varios intentos sin entregarse: son
 // pedidos, citas y solicitudes de asesor que el equipo no está viendo.
 async function contarNotificacionesAtascadas(minIntentos = 3) {
@@ -1572,6 +1597,8 @@ module.exports = {
   marcarSeguimiento,
   posponerSeguimiento,
   cancelarSeguimientos,
+  ultimaActividadClientes,
+  resumenSemana,
   contarConversacionesRecientes,
   contarNotificacionesAtascadas,
   registrarComentario,

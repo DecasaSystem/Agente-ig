@@ -30,6 +30,24 @@ function alertar(titulo, detalle) {
   }).catch(() => {})
 }
 
+// Aviso que no es un problema (el resumen de los lunes, "ya volvió a responder"): sin la
+// sirena ni el formato de código de las alertas, y sin el silencio de 10 minutos.
+function informar(titulo, texto) {
+  console.log(`[INFO] ${titulo}:`, texto)
+  const token  = process.env.TELEGRAM_BOT_TOKEN
+  const chatId = process.env.TELEGRAM_CHAT_ID
+  if (!token || !chatId) return
+
+  let etiqueta = 'agente Instagram'
+  try { const n = require('./negocio'); etiqueta = `${n.nombreAsesora} Instagram` } catch { /* sin config aún */ }
+  const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body:    JSON.stringify({ chat_id: chatId, text: `📊 <b>${esc(titulo)} — ${esc(etiqueta)}</b>\n${esc(String(texto).substring(0, 1500))}`, parse_mode: 'HTML' }),
+  }).catch(() => {})
+}
+
 // Espera con backoff exponencial y jitter. Reintenta solo si `esReintentable` lo dice.
 async function conReintentos(fn, { intentos = 3, baseMs = 1000, esReintentable = () => true, contexto = '' } = {}) {
   let ultimoError
@@ -47,4 +65,4 @@ async function conReintentos(fn, { intentos = 3, baseMs = 1000, esReintentable =
   throw ultimoError
 }
 
-module.exports = { alertar, conReintentos }
+module.exports = { alertar, informar, conReintentos }

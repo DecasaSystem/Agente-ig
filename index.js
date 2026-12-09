@@ -6,7 +6,7 @@ const crypto     = require('crypto')
 const axios      = require('axios')
 const OpenAI = require('openai')
 
-const { alertar } = require('./alertas')
+const { alertar, informar } = require('./alertas')
 const { crearRevisionSistema } = require('./contrato-bd')
 const { crearCatalogos } = require('./catalogos')
 const seguridad = require('./seguridad')
@@ -3183,6 +3183,16 @@ function verificarFirma(req) {
 // ── Health check ──────────────────────────────────────────────────────────────
 app.get('/', (req, res) => res.json({ ok: true, servicio: `${negocio.nombreEmpresa} Instagram Agent`, inventario: inventario.length }))
 
+// Señal de vida para el otro agente y para un monitor externo (UptimeRobot o similar).
+// Pública y barata: no llama al modelo ni devuelve datos del negocio. 503 si la base no
+// responde o el inventario no cargó, que son las dos formas de estar "en pie" sin servir.
+app.get('/salud', async (req, res) => {
+  let bd = true
+  try { await db.pool.query('SELECT 1') } catch { bd = false }
+  const ok = bd && inventario.length > 0
+  res.status(ok ? 200 : 503).json({ ok, canal: 'instagram', bd, inventario: inventario.length > 0 })
+})
+
 // Protege endpoints internos con el mismo DECASA_AGENT_TOKEN (header X-Agent-Token o
 // ?token=). Sin token configurado se rechaza todo: mejor un 401 que exponer datos.
 function requireAgentToken(req, res, next) {
@@ -3328,12 +3338,17 @@ async function startServer() {
   // vacío, ninguna conversación en horario, notificaciones que no llegan al panel, token
   // de Meta a punto de caducar). Las otras alertas solo cubren que el proceso se caiga.
   vigilancia.iniciarVigilancia({
-    contarConversaciones:          horas => db.contarConversacionesRecientes(horas),
+    ultimaActividad:               () => db.ultimaActividadClientes(),
+    resumenSemana:                 () => db.resumenSemana(),
     contarInventario:              () => inventario.length,
     contarNotificacionesAtascadas: () => db.contarNotificacionesAtascadas(),
     estadoHorario:                 () => estadoHorario(),
     expiracionToken:               () => ig.expiracionToken(),
     alertar,
+    informar,
+    canal:                         'Instagram',
+    // El /salud del agente de WhatsApp: si se cae, este avisa (y él vigila a este).
+    otro: process.env.VIGILAR_URL ? { nombre: 'El agente de WhatsApp', url: process.env.VIGILAR_URL } : null,
   }, 30)
 
   // Seguimientos: recordatorios de cita y carrito abandonado. Solo dentro de la ventana de
