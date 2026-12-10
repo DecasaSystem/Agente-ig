@@ -128,3 +128,24 @@ test('no manda catálogo si no nombra una categoría, si un asesor ya le escribe
   await agente.anotarDmParaElEquipo('P9', { texto: 'cuadros' })
   assert.equal(respuestasIA.length, 0)
 })
+
+// Dueño, 2026-12-10: el privado le recomienda dejar su celular. Si lo deja, va a su perfil
+// y viaja en la tarjeta (campo contacto) para Clientes → Redes.
+test('si deja su celular en el DM, queda en el perfil y sale en la tarjeta', async () => {
+  let perfil = null
+  db.getPerfil = async () => perfil
+  db.setPerfil = async (_p, nuevo) => { perfil = nuevo }
+  await agente.anotarDmParaElEquipo('P10', { texto: 'claro, mi número es 300 123 4567' })
+  await esperar()
+  assert.equal(perfil?.telefono_contacto, '+573001234567')
+  assert.equal(enviados.length, 1)
+  assert.equal(enviados[0].contacto?.telefono, '+573001234567')
+})
+
+test('un precio o una medida no se toman como celular', async () => {
+  let perfil = null
+  db.getPerfil = async () => perfil
+  db.setPerfil = async (_p, nuevo) => { perfil = nuevo }
+  await agente.anotarDmParaElEquipo('P11', { texto: 'me lo dejan en 1.200.000? mide 1.80' })
+  assert.equal(perfil?.telefono_contacto ?? null, null)
+})

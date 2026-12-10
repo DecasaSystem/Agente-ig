@@ -171,6 +171,9 @@ const respaldoSaludo = (empresa) => ({
   ],
 })
 
+// Opcional y como un favor para el cliente, no como requisito.
+const SUGERENCIA_CELULAR = '📲 Si quieres una asesoría más completa, puedes dejarnos tu número de celular y un asesor te contacta (es opcional).'
+
 // Ejemplos para cuando no se sabe qué le gustó (la sospecha de la foto va de primero).
 const EJEMPLOS_GENERALES = ['sofás', 'comedores', 'sillas', 'relojes', 'camas']
 
@@ -430,7 +433,15 @@ function crearAgenteComentarios(deps) {
       (general ? `\n\nMientras tanto, aquí puedes ver todos nuestros catálogos 👇\n${general}` : '')
   }
 
-  function armarPrivado(decision, { interes, posible = null, yaLeEscribimos, respaldoMuebles }) {
+  // Dueño, 2026-12-10: recomendarle (sin obligarlo) que nos deje su celular para asesorarlo
+  // mejor. Va al final de todos los privados menos el de una queja. Si lo deja, index.js lo
+  // guarda en su perfil y sale en la tarjeta del equipo (Clientes → Redes).
+  function armarPrivado(decision, opciones) {
+    const mensaje = armarPrivadoSinCelular(decision, opciones)
+    return decision.tipo === 'queja' ? mensaje : `${mensaje}\n\n${SUGERENCIA_CELULAR}`
+  }
+
+  function armarPrivadoSinCelular(decision, { interes, posible = null, yaLeEscribimos, respaldoMuebles }) {
     if (decision.tipo === 'queja') {
       return textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles, 'saludo') ?? elegirAzar(RESPALDO_SALUDO.queja, azar)
     }

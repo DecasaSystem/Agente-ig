@@ -145,7 +145,20 @@ function contactoDesdePerfil(perfil = {}, extra = {}) {
   );
 }
 
+// Un celular escrito dentro de un mensaje: "mi número es 300 123 4567, llámenme en la tarde".
+// Se buscan tramos de dígitos (con espacios, puntos, guiones o "+") y se devuelve el
+// primero que sea un teléfono válido; si no hay, null. Un precio ("$1.200.000") o una
+// medida no cumplen la forma de un celular y no cuentan.
+function celularEnTexto(texto) {
+  const tramos = String(texto ?? '').match(/\+?\d[\d\s.\-]{7,17}\d/g) ?? [];
+  for (const t of tramos) {
+    const tel = normalizarTelefono(t);
+    if (tel) return tel;
+  }
+  return null;
+}
+
 module.exports = {
-  normalizarTelefono, nombreValido, limpiarNombre,
+  normalizarTelefono, nombreValido, limpiarNombre, celularEnTexto,
   resolverContacto, instruccionPedirDatos, lineaContacto, payloadContacto, contactoDesdePerfil,
 };

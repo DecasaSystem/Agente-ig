@@ -3008,6 +3008,14 @@ async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSopor
     await db.guardarMensaje(psid, 'user', contenido)
     log.info('dm_para_el_equipo', { cliente: psid })
     await catalogoQueNombro(psid, texto).catch(e => console.warn('[dm] catálogo de la respuesta:', e.message))
+    // El privado le recomienda dejar su celular (dueño, 2026-12-10): si lo deja, queda en su
+    // perfil, sale en la tarjeta y en Clientes → Redes aunque la tarjeta ya exista.
+    const celular = contacto.celularEnTexto(texto)
+    if (celular) {
+      await actualizarPerfil(psid, { telefono_contacto: celular })
+      evento(psid, 'contacto_guardado', 'telefono_contacto (dm)')
+      sincronizarClienteRed(psid, userInfo).catch(() => {})
+    }
     await avisarAlEquipo(psid, userInfo, contenido)
   } catch (e) {
     console.warn('[dm] no se pudo anotar el mensaje:', e.message)

@@ -257,7 +257,7 @@ test('sin información de la publicación: no adivina, pregunta con ejemplos y m
   await a.manejar(comentario('precio?'))
   assert.ok(llamadas.privadas[0].includes('¿Qué fue lo que más te gustó de la publicación?'))
   assert.match(llamadas.privadas[0], /por ejemplo: sofás, comedores, sillas o relojes/)
-  assert.ok(llamadas.privadas[0].endsWith('todos nuestros catálogos 👇\nhttps://x.co/c'))
+  assert.ok(llamadas.privadas[0].includes('todos nuestros catálogos 👇\nhttps://x.co/c\n'))
   assert.equal(llamadas.ia[0].lo_que_le_interesa, null)
 })
 
@@ -605,4 +605,15 @@ test('si no se sabe qué le gustó, el saludo no trae su propia pregunta', async
   assert.doesNotMatch(dm, /En qué podemos ayudarte/)
   assert.match(dm, /^¡Hola! Te damos la bienvenida a la tienda\.\n\n¿Qué fue lo que más te gustó/)
   assert.equal((dm.match(/¿/g) ?? []).length, 1)
+})
+
+// Dueño, 2026-12-10: el privado recomienda, sin obligar, dejar el celular. En una queja no.
+test('el privado recomienda dejar el celular (opcional), menos en una queja', async () => {
+  const { a, llamadas } = montar({ caption: 'Sofá', respuestaIA: CONSULTA })
+  await a.manejar(comentario('precio?'))
+  assert.match(llamadas.privadas[0], /dejarnos tu número de celular y un asesor te contacta \(es opcional\)\.$/)
+
+  const queja = montar({ caption: 'Sofá', respuestaIA: { tipo: 'queja', respuesta_publica: 'Te escribimos 📩', saludo_privado: 'Lamentamos lo ocurrido, ya revisamos tu caso.' } })
+  await queja.a.manejar(comentario('no me han entregado mi pedido'))
+  assert.doesNotMatch(queja.llamadas.privadas[0] ?? '', /celular/)
 })
