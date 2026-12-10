@@ -208,6 +208,17 @@ function elegir(candidatos, formas, nombresDe) {
   return iguales.length === 1 ? iguales[0] : null;
 }
 
+// "Cunas, camas y camarotes para niños" → ["Cunas", "camas", "camarotes para niños",
+// "camarotes"]. Sin "para niños/bebés": quien pide "camarotes" no lo dice.
+function partesDelNombre(nombre) {
+  const partes = String(nombre ?? '').split(/\s*,\s*|\s+y\s+/i).map(p => p.trim()).filter(Boolean);
+  if (partes.length < 2) return [];
+  return partes.flatMap(p => {
+    const sinPublico = p.replace(/\s+para\s+(ni[nñ]os|beb[eé]s|adultos)\s*$/i, '');
+    return sinPublico !== p ? [p, sinPublico] : [p];
+  });
+}
+
 // "El catálogo" a secas ("¿tienen catálogo?", "mándame todo"): la portada con todos los
 // catálogos visuales, en vez de preguntarle de qué categoría.
 const PEDIDOS_GENERALES = new Set(['', 'todo', 'todos', 'general', 'completo', 'catalogo', 'catalogos', 'portada']);
@@ -241,6 +252,15 @@ function resolverCatalogo(pedido, fuentes = {}, opciones = {}) {
     const visual = elegir(fuentes.visuales ?? [], formas, c => [c.nombre, c.slug]);
     if (visual) return { url: `${base}/c/${visual.slug}`, fuente: 'visual', nombre: visual.nombre, slug: visual.slug };
 
+    // El nombre de Gestión junta varias cosas ("Cajoneros y bifes", "Cunas, camas y
+    // camarotes para niños"): si lo pedido es UNA de esas partes, también es ese catálogo.
+    // Va después de la coincidencia completa, para que "camas" siga siendo "Camas" y no el
+    // de niños; y si la parte está en dos catálogos, no se adivina (sigue al inventario).
+    const porParte = elegir(fuentes.visuales ?? [], formas, c => partesDelNombre(c.nombre));
+    if (porParte) return { url: `${base}/c/${porParte.slug}`, fuente: 'visual', nombre: porParte.nombre, slug: porParte.slug };
+
+    // Nada en Gestión tiene que ver con lo pedido (relojes, espejos, cuadros…): la página
+    // de esa sección del módulo de inventario, que también se puede mandar.
     const seccion = elegir((fuentes.secciones ?? []).filter(s => s.productos > 0), formas, s => s.categoria);
     if (seccion) return { url: `${base}/catalogo/${slugSeccion(seccion.categoria)}`, fuente: 'inventario', nombre: seccion.categoria };
   }
