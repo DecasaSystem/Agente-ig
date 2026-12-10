@@ -617,3 +617,22 @@ test('el privado recomienda dejar el celular (opcional), menos en una queja', as
   await queja.a.manejar(comentario('no me han entregado mi pedido'))
   assert.doesNotMatch(queja.llamadas.privadas[0] ?? '', /celular/)
 })
+
+// Dueño, 2026-12-10: lo que se sabe que le interesó va a su perfil (y de ahí a Clientes →
+// Redes). La sospecha de la visión no.
+test('el interés seguro del comentario va al perfil; la sospecha de la foto no', async () => {
+  const recordados = []
+  const seguro = montar({
+    caption: 'Nuevo reloj de pared ✨', respuestaIA: CONSULTA,
+    extra: { recordarInteres: async (u, d) => recordados.push(d) },
+  })
+  await seguro.a.manejar(comentario('precio'))
+  assert.deepEqual(recordados, [{ categorias: ['relojes'], productos: [] }])
+
+  const sospecha = montar({
+    caption: '✨', respuestaIA: CONSULTA, publicacion: { categoria: 'relojes', fuente: 'visión' },
+    extra: { recordarInteres: async (u, d) => recordados.push(d) },
+  })
+  await sospecha.a.manejar(comentario('precio'))
+  assert.equal(recordados.length, 1)
+})

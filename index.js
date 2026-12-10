@@ -39,6 +39,7 @@ const { conReintentos } = reintentos
 const visionCatalogo = require('./vision-catalogo')
 const fotosProducto = require('./fotos-producto')
 const { crearAgenteComentarios } = require('./comentarios-agente')
+const { crearLectorChat } = require('./lector-chat')
 
 const app  = express()
 const PORT = process.env.PORT ?? 3001
@@ -2009,7 +2010,9 @@ function sincronizarClienteRed(psid, userInfo) {
   if (!apiUrl) return Promise.resolve(false)
   return (async () => {
     const perfil = await db.getPerfil(psid)
-    if (!perfil?.nombre && !perfil?.telefono_contacto) return false
+    // Antes solo con nombre o celular. Ahora también lo que busca (categorías, interés): el
+    // sistema de ventas solo CREA la ficha si trae nombre o celular, pero actualiza la que
+    // ya existe (la crea la tarjeta cuando el cliente escribe al interno).
     let datos = contacto.contactoDesdePerfil(perfil)
     if (!datos) return false
     if (userInfo?.username) datos = { ...datos, usuario_red: `@${userInfo.username}` }
@@ -2935,8 +2938,25 @@ async function describirPublicacion(mediaId) {
 
 // Modo solo comentarios (comentarios-agente.js). Lo de arriba (reglas y textos fijos) se
 // le pasa como respaldo por si la IA no responde, y es lo que sigue usando IG_MODO=completo.
+// Lee los DM que atiende el equipo y llena la ficha del cliente en Clientes → Redes, sin
+// escribirle nada (dueño, 2026-12-10). Ver lector-chat.js.
+const lectorChat = crearLectorChat({
+  openai,
+  modelo: process.env.OPENAI_MODEL_LECTOR || process.env.OPENAI_MODEL_RAPIDO || 'gpt-4o-mini',
+  db, negocio, contacto,
+  buscarProducto: (nombre) => buscarProductoExacto(nombre),
+  actualizarPerfil,
+  sincronizar: async (psid) => sincronizarClienteRed(psid, await getUserInfoCache(psid).catch(() => ({}))),
+  evento,
+  log: console,
+})
+
 const agenteComentarios = crearAgenteComentarios({
   openai,
+  // Lo que se sabe que le interesó (lo dijo, la publicación, la foto exacta) va a su perfil:
+  // cuando escriba al interno, la ficha de Clientes → Redes ya sale con eso.
+  recordarInteres: (usuarioId, { categorias = [], productos = [] }) =>
+    actualizarPerfil(usuarioId, { categorias_interes: categorias, productos_interes: productos }),
   modelo: process.env.OPENAI_MODEL_COMENTARIOS || process.env.OPENAI_MODEL_RAPIDO || 'gpt-4o-mini',
   ig, db, catalogos, negocio, alertar,
   log: console,
@@ -3008,6 +3028,8 @@ async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSopor
     await db.guardarMensaje(psid, 'user', contenido)
     log.info('dm_para_el_equipo', { cliente: psid })
     await catalogoQueNombro(psid, texto).catch(e => console.warn('[dm] catálogo de la respuesta:', e.message))
+    // Elena lee la conversación (sin escribir) y llena la ficha: ver lector-chat.js.
+    if (texto?.trim()) lectorChat.programar(psid)
     // El privado le recomienda dejar su celular (dueño, 2026-12-10): si lo deja, queda en su
     // perfil, sale en la tarjeta y en Clientes → Redes aunque la tarjeta ya exista.
     const celular = contacto.celularEnTexto(texto)
@@ -3056,6 +3078,8 @@ async function catalogoQueNombro(psid, texto) {
   // Primero al historial: así el eco de Meta se reconoce como nuestro y no como un asesor.
   await db.guardarMensaje(psid, 'assistant', mensaje)
   await enviarTextoIA(psid, mensaje)
+  // Lo que nombró es lo que le interesa: a su perfil y a su ficha.
+  await actualizarPerfil(psid, { categorias_interes: categoriasDeTexto(texto).slice(0, 2) })
   evento(psid, 'catalogo_por_respuesta', encontrados.map(e => e.nombre).join(', '))
   log.info('catalogo_por_respuesta', { cliente: psid, catalogos: encontrados.map(e => e.url) })
   return true

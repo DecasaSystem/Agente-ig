@@ -269,6 +269,8 @@ function crearAgenteComentarios(deps) {
     loAtiendeElEquipo = async () => false,
     // Avisar al asesor que la persona que ya atiende comentó en otra publicación.
     avisarAlEquipo = async () => {},
+    // Guardar en su perfil lo que se sabe que le interesó (va a Clientes → Redes).
+    recordarInteres = async () => {},
     // Lo que va en el DM de ubicación y horario. Sale de Gestión del sistema de ventas
     // (core/sedes-horario.js lo deja en negocio) o, mientras no lo haya, de negocio.json.
     // Al horario se le suman los días especiales de las próximas dos semanas.
@@ -686,6 +688,10 @@ function crearAgenteComentarios(deps) {
     const publicacion = `${queEra ? ` "${queEra}"` : ''}${pub.permalink ? ` · ${pub.permalink}` : ''}`
     await db.guardarMensaje(usuarioId, 'user', `[Comentó en la publicación${publicacion}] ${texto}`).catch(() => {})
     await db.guardarMensaje(usuarioId, 'assistant', privada).catch(() => {})
+    // Solo lo seguro (no la sospecha de la visión: esa no llega aquí como interés).
+    if (interes?.clave) {
+      await Promise.resolve(recordarInteres(usuarioId, { categorias: [interes.clave], productos: interes.producto ? [interes.producto] : [] })).catch(() => {})
+    }
     evento(usuarioId, 'comentario_a_dm', JSON.stringify({ tipo: decision.tipo, categoria: interes?.clave ?? null }))
   }
 
