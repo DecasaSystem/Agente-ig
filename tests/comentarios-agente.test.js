@@ -419,13 +419,21 @@ test('a quien ya atiende el equipo no se le escribe nada automático; el asesor 
   assert.match(llamadas.avisosEquipo[0].publicacion, /reloj Angel/)
 })
 
-test('un solo DM por persona y publicación, y tope diario por persona', async () => {
-  const yaEnEsta = montar({ caption: 'Sofá', respuestaIA: CONSULTA, db: { yaTieneDmEnPublicacion: async () => true } })
-  await yaEnEsta.a.manejar(comentario('info'))
-  assert.equal(yaEnEsta.llamadas.privadas.length, 0)
-  assert.match(yaEnEsta.llamadas.publicas[0], /[Yy]a (te escribimos|seguimos)/)
+// Dueño, 2026-12-10: a quien comenta varias veces se le atiende cada vez por el interno.
+test('quien comenta otra vez en la misma publicación recibe otro DM; frenos: 10 minutos y 10 al día', async () => {
+  const otraVez = montar({
+    caption: 'Sofá', respuestaIA: CONSULTA,
+    db: { yaTieneDmEnPublicacion: async () => true, contarDmsComentarios: async ({ usuarioId, minutos }) => usuarioId && !minutos ? 2 : 0 },
+  })
+  await otraVez.a.manejar(comentario('info'))
+  assert.equal(otraVez.llamadas.privadas.length, 1)
 
-  const muchosHoy = montar({ caption: 'Sofá', respuestaIA: CONSULTA, db: { contarDmsComentarios: async ({ usuarioId }) => usuarioId ? 3 : 0 } })
+  const haceUnRato = montar({ caption: 'Sofá', respuestaIA: CONSULTA, db: { contarDmsComentarios: async ({ usuarioId, minutos }) => usuarioId && minutos ? 1 : 0 } })
+  await haceUnRato.a.manejar(comentario('info'))
+  assert.equal(haceUnRato.llamadas.privadas.length, 0)
+  assert.match(haceUnRato.llamadas.publicas[0], /[Yy]a (te escribimos|seguimos)/)
+
+  const muchosHoy = montar({ caption: 'Sofá', respuestaIA: CONSULTA, db: { contarDmsComentarios: async ({ usuarioId, minutos }) => usuarioId && !minutos ? 10 : 0 } })
   await muchosHoy.a.manejar(comentario('info'))
   assert.equal(muchosHoy.llamadas.privadas.length, 0)
 })

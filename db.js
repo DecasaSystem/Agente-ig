@@ -1433,11 +1433,13 @@ async function reintentarComentario(commentId, segundos, motivo = null) {
 }
 
 // Para los límites. Cuentan lo que de verdad pasó (dm_enviado), no lo que se intentó.
-async function contarDmsComentarios({ usuarioId = null, horas = 24 } = {}) {
+// `minutos` (si viene) manda sobre `horas`: "¿le escribimos hace menos de 10 minutos?".
+async function contarDmsComentarios({ usuarioId = null, horas = 24, minutos = null } = {}) {
+  const [cantidad, unidad] = minutos ? [Math.round(minutos), 'MINUTE'] : [horas, 'HOUR']
   const [rows] = await pool.query(
     `SELECT COUNT(*) AS n FROM ig_comentarios_cola
-     WHERE dm_enviado = 1 AND creado > NOW() - INTERVAL ? HOUR${usuarioId ? ' AND usuario_id = ?' : ''}`,
-    usuarioId ? [horas, usuarioId] : [horas]
+     WHERE dm_enviado = 1 AND creado > NOW() - INTERVAL ? ${unidad}${usuarioId ? ' AND usuario_id = ?' : ''}`,
+    usuarioId ? [cantidad, usuarioId] : [cantidad]
   )
   return Number(rows[0]?.n ?? 0)
 }

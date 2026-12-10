@@ -43,7 +43,10 @@
 //   · si OpenAI falla, se cae a la clasificación por reglas de antes.
 //
 // Límites (contra sorteos, avalanchas y spam):
-//   · un solo DM por persona y publicación, y como mucho MAX_DM_PERSONA_DIA al día;
+//   · a quien comenta varias veces se le escribe cada vez (dueño, 2026-12-10: "hay gente
+//     que le gusta mucho comentar y es mejor atenderlos"), con dos frenos: no dos DM en
+//     MINUTOS_ENTRE_DM (tres comentarios seguidos no son tres mensajes en un minuto) y
+//     como mucho MAX_DM_PERSONA_DIA al día;
 //   · como mucho MAX_COMENTARIOS_PERSONA_DIA comentarios de una persona al día pasan por el
 //     modelo; los demás se ignoran;
 //   · en publicaciones de sorteo los comentarios de participación ("participo @ana") no
@@ -62,7 +65,8 @@ const DIAS_YA_CONTACTADO = 30
 // Lo que muestra una publicación (texto y foto, que pasa por visión): se mira una vez y se
 // recuerda un día; en una publicación con muchos comentarios no hace falta mirarla cada vez.
 const CACHE_PUBLICACION_MS = 24 * 60 * 60 * 1000
-const MAX_DM_PERSONA_DIA = 3
+const MAX_DM_PERSONA_DIA = 10
+const MINUTOS_ENTRE_DM = 10
 const MAX_COMENTARIOS_PERSONA_DIA = 10
 // Reintentos de la bandeja: al minuto, a los 5 y a los 15. Después, se da por perdido y se
 // avisa por Telegram.
@@ -636,8 +640,9 @@ function crearAgenteComentarios(deps) {
   // ¿Por qué NO escribirle al interno esta vez? null = sí se le escribe.
   async function motivoParaNoEscribir({ usuarioId, mediaId }) {
     if (usuarioId && await loAtiendeElEquipo(usuarioId).catch(() => false)) return 'conElEquipo'
-    if (usuarioId && db.yaTieneDmEnPublicacion && await db.yaTieneDmEnPublicacion(usuarioId, mediaId).catch(() => false)) return 'yaEscrito'
     if (usuarioId && db.contarDmsComentarios) {
+      const recientes = await db.contarDmsComentarios({ usuarioId, minutos: MINUTOS_ENTRE_DM }).catch(() => 0)
+      if (recientes > 0) return 'yaEscrito'
       const suyos = await db.contarDmsComentarios({ usuarioId, horas: 24 }).catch(() => 0)
       if (suyos >= MAX_DM_PERSONA_DIA) return 'yaEscrito'
     }
