@@ -83,3 +83,48 @@ test('DM que no viene de un comentario: tarjeta con lo que escribió', async () 
   assert.equal(enviados.length, 1)
   assert.match(enviados[0].resumen, /envió: image/)
 })
+
+// Caso real del 2026-12-10: un reel sin descripción, el privado le preguntó qué le gustó y
+// el cliente contestó "Cuadros". Se le manda ese catálogo en el acto y la tarjeta sale igual.
+const PREGUNTA = '¡Hola! 😊 Te damos la bienvenida.\n\n¿Qué fue lo que más te gustó de la publicación? Cuéntanos, por ejemplo: sofás, comedores, sillas o relojes, y te mandamos ese catálogo con fotos y medidas 😊\n\nMientras tanto, aquí puedes ver todos nuestros catálogos 👇\nhttps://app.test/c'
+function conCatalogos() {
+  const e = agente._catalogos.estado
+  e.visuales = [{ nombre: 'Comedores', slug: 'comedores' }]
+  e.secciones = [{ categoria: 'Cuadros', productos: 3 }, { categoria: 'Espejos', productos: 12 }]
+}
+
+test('contesta "Cuadros" a la pregunta del comentario: se le manda el catálogo de cuadros', async () => {
+  conCatalogos()
+  historial.push({ role: 'user', content: '[Comentó en la publicación · https://www.instagram.com/reel/X/] precio' })
+  historial.push({ role: 'assistant', content: PREGUNTA })
+
+  await agente.anotarDmParaElEquipo('P6', { texto: 'Cuadros' })
+  await esperar()
+
+  assert.equal(respuestasIA.length, 1)
+  assert.match(respuestasIA[0][1], /catálogo de cuadros 👇\n\S+\/catalogo\/cuadros/)
+  assert.ok(guardados.some(g => g.role === 'assistant' && /catalogo\/cuadros/.test(g.content)), 'queda en el historial (el eco no se lee como asesor)')
+  assert.equal(enviados.length, 1, 'la tarjeta para el equipo sale igual')
+  assert.match(enviados[0].resumen, /catalogo\/cuadros/, 'la tarjeta dice el último catálogo que se le mandó')
+
+  // Ya no es lo último que le preguntamos: otro mensaje no vuelve a mandar nada.
+  await agente.anotarDmParaElEquipo('P6', { texto: 'y espejos?' })
+  assert.equal(respuestasIA.length, 1)
+})
+
+test('no manda catálogo si no nombra una categoría, si un asesor ya le escribe o si no le preguntamos', async () => {
+  conCatalogos()
+  historial.push({ role: 'assistant', content: PREGUNTA })
+  await agente.anotarDmParaElEquipo('P7', { texto: 'el de la foto, cuánto vale?' })
+  assert.equal(respuestasIA.length, 0)
+
+  humano = { ultimoMensajeAt: new Date().toISOString() }
+  await agente.anotarDmParaElEquipo('P8', { texto: 'cuadros' })
+  assert.equal(respuestasIA.length, 0)
+
+  humano = null
+  historial.length = 0
+  historial.push({ role: 'assistant', content: '¡Hola! Te comparto nuestro catálogo de comedores 👇 https://app.test/c/comedores' })
+  await agente.anotarDmParaElEquipo('P9', { texto: 'cuadros' })
+  assert.equal(respuestasIA.length, 0)
+})

@@ -3007,10 +3007,50 @@ async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSopor
     if (!previo.length) evento(psid, 'conversacion')
     await db.guardarMensaje(psid, 'user', contenido)
     log.info('dm_para_el_equipo', { cliente: psid })
+    await catalogoQueNombro(psid, texto).catch(e => console.warn('[dm] catálogo de la respuesta:', e.message))
     await avisarAlEquipo(psid, userInfo, contenido)
   } catch (e) {
     console.warn('[dm] no se pudo anotar el mensaje:', e.message)
   }
+}
+
+// El privado del comentario le preguntó "¿Qué fue lo que más te gustó de la publicación?"
+// y el cliente contesta "Cuadros": se le manda ese catálogo en el acto, una sola vez (la
+// pregunta deja de ser lo último que le dijimos). Sin esto se quedaba esperando a que
+// alguien del equipo lo viera (caso real del 2026-12-10, un reel sin descripción). Solo si
+// lo último que le escribimos fue esa pregunta, nombra una categoría con catálogo propio y
+// nadie del equipo le ha escrito; lo demás lo sigue atendiendo el equipo (la tarjeta sale
+// igual).
+const PREGUNTA_DEL_COMENTARIO = '¿Qué fue lo que más te gustó de la publicación?'
+async function catalogoQueNombro(psid, texto) {
+  if (!texto?.trim()) return false
+  const historial = await db.getHistorial(psid, 6).catch(() => []) // de lo más viejo a lo más nuevo
+  const nuestros = historial.filter(m => m.role === 'assistant')
+  const ultimo = nuestros[nuestros.length - 1]
+  if (!ultimo || !String(ultimo.content).includes(PREGUNTA_DEL_COMENTARIO)) return false
+  const humano = await db.getAsesorHumano(psid).catch(() => null)
+  if (humano?.ultimoMensajeAt && Date.now() - new Date(humano.ultimoMensajeAt).getTime() < HORAS_ASESOR_YA_ESCRIBIENDO * 3600000) return false
+
+  const encontrados = []
+  for (const clave of categoriasDeTexto(texto)) {
+    const c = catalogos.resolver(clave) ?? catalogos.resolver(negocio.CATEGORIAS?.[clave] ?? '')
+    if (c?.url && c.fuente !== 'portada' && !encontrados.some(e => e.url === c.url)) {
+      encontrados.push({ url: c.url, nombre: String(negocio.CATEGORIAS?.[clave] ?? c.nombre).toLowerCase() })
+    }
+    if (encontrados.length === 2) break
+  }
+  if (!encontrados.length) return false
+
+  const lista = encontrados.length === 1
+    ? `nuestro catálogo de ${encontrados[0].nombre} 👇\n${encontrados[0].url}`
+    : `nuestros catálogos 👇\n${encontrados.map(e => `${e.nombre[0].toUpperCase()}${e.nombre.slice(1)}: ${e.url}`).join('\n')}`
+  const mensaje = `¡Claro! 😊 Aquí tienes ${lista}\n\nCuéntanos cuál te gusta y con gusto te damos todos los detalles.`
+  // Primero al historial: así el eco de Meta se reconoce como nuestro y no como un asesor.
+  await db.guardarMensaje(psid, 'assistant', mensaje)
+  await enviarTextoIA(psid, mensaje)
+  evento(psid, 'catalogo_por_respuesta', encontrados.map(e => e.nombre).join(', '))
+  log.info('catalogo_por_respuesta', { cliente: psid, catalogos: encontrados.map(e => e.url) })
+  return true
 }
 
 // Ráfagas: el cliente manda tres mensajes seguidos y la tarjeta del primero todavía no
@@ -3030,8 +3070,10 @@ function resumenParaElEquipo(historial, dijo) {
   if (i < 0) return `Escribió por DM: "${dijo}"`
   const linea = String(historial[i].content)
   const m = linea.match(/^\[Comentó en la publicación(?: "(.*?)")?(?: · (https?:\/\/\S+))?\]\s*([\s\S]*)$/)
-  const enviado = historial.slice(i + 1).find(x => x.role === 'assistant')
-  const catalogo = String(enviado?.content ?? '').match(/https?:\/\/\S+/)?.[0] ?? null
+  // El último catálogo que se le mandó (si contestó "Cuadros", el de cuadros; no el
+  // general del primer privado).
+  const conEnlace = historial.slice(i + 1).filter(x => x.role === 'assistant' && /https?:\/\//.test(String(x.content)))
+  const catalogo = String(conEnlace[conEnlace.length - 1]?.content ?? '').match(/https?:\/\/\S+/)?.[0] ?? null
   const partes = ['Respondió por DM al mensaje que le enviamos por su comentario.']
   if (m) {
     partes.push(`Comentó${m[1] ? ` en "${m[1]}"` : ''}: "${m[3].slice(0, 200)}"`)
@@ -3401,8 +3443,9 @@ module.exports = {
   ejecutarTool,
   clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, mensajePrivadoCatalogo,
   manejarComentario,
-  agenteComentarios, anotarDmParaElEquipo, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, resumenParaElEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
+  agenteComentarios, anotarDmParaElEquipo, catalogoQueNombro, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, resumenParaElEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
   _avisosAlEquipo: avisosAlEquipo,
+  _catalogos: catalogos,
   identificarProductoPorCaption, buscarProductoExacto,
   // Variantes de precio (un producto con varias medidas que valen distinto)
   infoPrecioVariantes, precioMinimo, encontrarVariante, formatProducto, etiquetaPrecio,

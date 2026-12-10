@@ -459,7 +459,11 @@ function crearAgenteComentarios(deps) {
       return `${saludo}\n\nCuéntanos qué te gustó de ${nombreCat} y con gusto te compartimos fotos, medidas y todos los detalles 😊` +
         (general ? `\n\nY aquí puedes ver todos nuestros catálogos 👇\n${general}` : '')
     }
-    return `${saludo}\n\n${preguntaConEjemplos(posible)}`
+    // La pregunta la hace el sistema: si el saludo de la IA ya trae una ("¿En qué podemos
+    // ayudarte hoy?"), quedan dos seguidas que se pisan (caso real del 2026-12-10).
+    const sinPregunta = String(saludo).replace(/\s*¿[^?]*\?/g, '').trim()
+    const saludoFinal = sinPregunta.length >= 8 ? sinPregunta : elegirAzar(yaLeEscribimos ? RESPALDO_SALUDO.deNuevo : RESPALDO_SALUDO.nuevo, azar)
+    return `${saludoFinal}\n\n${preguntaConEjemplos(posible)}`
   }
 
   // ── Filtros que no necesitan base de datos ni modelo ─────────────────────────────

@@ -592,3 +592,17 @@ test('el eco del DM por un comentario no se confunde con un asesor aunque llegue
   assert.equal(agente.ecoEsDeLaIA('OTRO-ID-DEL-DM', texto), true)
   assert.equal(agente.ecoEsDeLaIA('OTRO-ID-DEL-DM', 'Hola, soy Ana del equipo, ¿en qué te ayudo?'), false)
 })
+
+// Caso real del 2026-12-10: "¿En qué podemos ayudarte hoy?" y enseguida "¿Qué fue lo que
+// más te gustó…?". La pregunta la hace el sistema: la del saludo se quita.
+test('si no se sabe qué le gustó, el saludo no trae su propia pregunta', async () => {
+  const { a, llamadas } = montar({
+    publicacion: { categoria: null },
+    respuestaIA: { tipo: 'consulta', respuesta_publica: 'Te escribimos al interno 📩', saludo_privado: '¡Hola! Te damos la bienvenida a la tienda. ¿En qué podemos ayudarte hoy?' },
+  })
+  await a.manejar(comentario('precio?'))
+  const dm = llamadas.privadas[0]
+  assert.doesNotMatch(dm, /En qué podemos ayudarte/)
+  assert.match(dm, /^¡Hola! Te damos la bienvenida a la tienda\.\n\n¿Qué fue lo que más te gustó/)
+  assert.equal((dm.match(/¿/g) ?? []).length, 1)
+})
