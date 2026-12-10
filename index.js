@@ -1620,7 +1620,7 @@ async function ejecutarTool(psid, nombre, args, userInfo) {
       const textoPromos = promosCat.length
         ? ` En esta categoría HAY PROMOCIÓN en lo que está en existencia:\n${promosCat.join('\n')}\nMenciónaselo en este mismo mensaje, en una frase y sin que lo pregunte (la rebaja y en qué tiendas), para que aproveche.`
         : ''
-      return `[Catálogo de ${encontrado.nombre} enviado exitosamente (${hoja ? hoja.url : encontrado.url}). El cliente ya recibió el enlace: NO lo repitas.${textoHoja}${textoHojas}${textoPromos} Sigue con UNA pregunta para entender qué busca (espacio, medida, estilo o presupuesto)]`
+      return `[Catálogo de ${encontrado.nombre} enviado exitosamente (${hoja ? hoja.url : encontrado.url}). El cliente ya recibió el enlace: NO lo repitas.${textoHoja}${textoHojas}${textoPromos} Antójalo con lo que tiene ese catálogo y sigue con una o dos preguntas para que quede claro qué busca (espacio, medida, estilo o presupuesto)]`
     }
 
     case 'reportar_imagen_no_identificada': {
