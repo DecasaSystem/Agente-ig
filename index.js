@@ -2657,6 +2657,11 @@ async function _handleMessage(psid, texto, adjuntos, esStoryReply, storyUrl, sto
       contextoMostrados = `${contextoMostrados ? `${contextoMostrados}\n` : ''}El cliente vuelve tras ${cuanto} sin escribir. Su carrito y lo que ya habló siguen guardados (mira el historial). Salúdalo brevemente reconociendo que había pasado un rato, retoma donde quedó (sin repetir el saludo de bienvenida ni volver a preguntarle todo) y confirma si sigue interesado en lo mismo.`
     }
 
+    // Modo comentarios: Elena contesta el interno de quien comentó, con un tope de turnos.
+    const turnoDm = SOLO_COMENTARIOS ? (turnosElenaDm.get(psid) ?? null) : null
+    turnosElenaDm.delete(psid)
+    if (turnoDm) contextoMostrados = `${contextoMostrados ? `${contextoMostrados}\n` : ''}${notaTurnoComentario(turnoDm)}`
+
     // Tope de gasto diario: quien lo pasa no recibe más respuestas de la IA hoy; se le
     // pasa a un asesor (es lo que corresponde cuando una conversación se alargó tanto).
     if (await superoElTopeDeGasto(psid)) {
@@ -2687,6 +2692,12 @@ async function _handleMessage(psid, texto, adjuntos, esStoryReply, storyUrl, sto
       } else {
         alertar('No se pudo entregar la respuesta al cliente', `psid=${psid} — Graph API rechazó el envío`)
       }
+    }
+    if (turnoDm) {
+      evento(psid, 'elena_dm_comentario', `${turnoDm.numero}/${turnoDm.maximo}`)
+      lectorChat.programar(psid)
+      // Su última respuesta: la tarjeta para el equipo, que sigue desde aquí (y Elena se calla).
+      if (turnoDm.numero >= turnoDm.maximo) await avisarAlEquipo(psid, userInfo, mensajeAI)
     }
   } catch (e) {
     console.error('[AI] Error:', e.message)
@@ -2828,8 +2839,14 @@ async function procesarEventos(body) {
       // anotado lo que escribió el cliente (para el contexto si algún día vuelve a
       // conversar) y cuenta la conversación para la vigilancia.
       if (SOLO_COMENTARIOS) {
-        await anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSoportado })
-        continue
+        // Llegó por un comentario y Elena aún tiene respuestas: contesta ella, con todo lo
+        // que sabe hacer (dueño, 2026-12-11). Si no, como antes: lo atiende el equipo.
+        const turno = await turnoDeElenaEnDm(psid).catch(() => null)
+        if (!turno) {
+          await anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSoportado })
+          continue
+        }
+        turnosElenaDm.set(psid, turno)
       }
 
       recibirMensaje(psid, texto, adjuntos, storyReply, storyUrl, storyId, noSoportado, respondeA)
@@ -3057,6 +3074,50 @@ async function avisarComentarioAlEquipo(usuarioId, { texto, publicacion, permali
     `Mientras lo atienden por DM, comentó${dondeComento}: "${String(texto).slice(0, 200)}". No se le escribió nada automático; se le respondió "seguimos por el interno".` +
     (permalink ? `\nPublicación: ${permalink}` : ''),
     'asesor', {})
+}
+
+// ── Elena en el interno de quien comentó (dueño, 2026-12-11) ───────────────────
+// "No quiero un bot de respuestas automáticas": cuando alguien que COMENTÓ contesta el
+// privado, le responde la Elena de siempre (_handleMessage: busca productos, precios con
+// sus reglas, descuento, fotos, catálogo si lo pide, visión, audios…), hasta
+// IG_RESPUESTAS_ELENA_DM veces por comentario (3 por defecto; 0 = la apaga). Su última
+// respuesta deja al cliente decidiendo y ahí sale la tarjeta para el equipo, que sigue.
+// Quien escribe al interno sin haber comentado sigue siendo del equipo, como antes.
+// Nunca contesta si alguien del equipo ya le escribió o tiene la conversación.
+const RESPUESTAS_ELENA_DM = (() => {
+  const n = Number(process.env.IG_RESPUESTAS_ELENA_DM ?? 3)
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), 6) : 0
+})()
+const MARCA_COMENTARIO = '[Comentó en la publicación'
+const turnosElenaDm = new Map() // psid -> { numero, maximo } del turno que está en cola
+
+async function turnoDeElenaEnDm(psid, { maximo = RESPUESTAS_ELENA_DM } = {}) {
+  if (!maximo) return null
+  const historial = await db.getHistorial(psid, 40) // de lo más viejo a lo más nuevo
+  let desde = -1
+  for (let i = historial.length - 1; i >= 0; i--) {
+    if (historial[i].role === 'user' && String(historial[i].content).startsWith(MARCA_COMENTARIO)) { desde = i; break }
+  }
+  if (desde < 0) return null
+  const despues = historial.slice(desde + 1)
+  // Alguien del equipo ya le escribió después del comentario: es suyo.
+  if (despues.some(m => m.role === 'assistant' && String(m.content).startsWith('[Asesor]'))) return null
+  const yaContesto = despues.filter(m => m.role === 'user').length
+  if (yaContesto >= maximo) return null
+  if (await equipoLoAtiende(psid)) return null
+  return { numero: yaContesto + 1, maximo }
+}
+
+// Va como contexto del turno (no en el prompt del sistema, que no cambia entre mensajes).
+function notaTurnoComentario({ numero, maximo }) {
+  const ultimo = numero >= maximo
+  return [
+    `Este cliente llegó por un COMENTARIO en una publicación y ya le escribimos al interno (mira el historial: ahí está qué comentó y qué le dijimos). Aquí respondes en nombre del equipo de ${negocio.nombreEmpresa}: NO te presentes con ningún nombre y NO digas que eres un bot, una IA o un asistente.`,
+    `Tienes como máximo ${maximo} respuestas con este cliente; esta es la ${numero}. Aprovéchalas: usa tus herramientas para dar información REAL (el producto que le interesa, su precio con el descuento si aplica, fotos; el catálogo solo si lo pide o si no sabe qué quiere). Nada inventado. Haz que se le antoje y deja claro qué está buscando. Mensajes cortos.`,
+    ultimo
+      ? 'Esta es tu ÚLTIMA respuesta: después lo sigue atendiendo una persona del equipo. Ciérrala dejando al cliente con una decisión concreta y fácil (por ejemplo, qué medida o color prefiere, o si quiere que le confirmemos entrega o la separemos), de forma natural: no te despidas, no digas que lo pasas con alguien y no dejes la conversación en el aire.'
+      : 'Termina con una pregunta corta que lo acerque a decidir.',
+  ].join('\n')
 }
 
 // Modo solo comentarios: el cliente escribió por DM. Elena no contesta; se guarda lo que
@@ -3504,7 +3565,7 @@ async function startServer() {
   if (!SOLO_COMENTARIOS) seguimientos.iniciarWorker(depsSeguimientos(), 10)
   // La bandeja de comentarios: cada 15 s atiende los que ya cumplieron su retraso.
   setInterval(() => { agenteComentarios.procesarCola().catch(() => {}) }, 15 * 1000)
-  console.log(`[server] modo: ${IG_MODO}${SOLO_COMENTARIOS ? ' (Elena responde comentarios; los DM los atiende el equipo)' : ''}`)
+  console.log(`[server] modo: ${IG_MODO}${SOLO_COMENTARIOS ? ` (Elena responde comentarios y hasta ${RESPUESTAS_ELENA_DM} veces el interno de quien comentó; lo demás, el equipo)` : ''}`)
 
   app.listen(PORT, () => {
     console.log(`[server] Instagram Agent corriendo en puerto ${PORT}`)
@@ -3527,7 +3588,7 @@ module.exports = {
   ejecutarTool,
   clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, mensajePrivadoCatalogo,
   manejarComentario,
-  agenteComentarios, anotarDmParaElEquipo, catalogoQueNombro, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, resumenParaElEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
+  agenteComentarios, anotarDmParaElEquipo, catalogoQueNombro, turnoDeElenaEnDm, notaTurnoComentario, _turnosElenaDm: turnosElenaDm, _handleMessage, _openai: openai, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, resumenParaElEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
   _avisosAlEquipo: avisosAlEquipo,
   _catalogos: catalogos,
   identificarProductoPorCaption, buscarProductoExacto, fichaParaComentario,
