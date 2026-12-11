@@ -121,4 +121,33 @@ function quitarEnlacesDeImagenes(texto) {
     .trim();
 }
 
-module.exports = { revisarRespuesta, oraciones, sinCamposInternos, quitarEnlacesDeImagenes };
+// El formato de cada canal (informe 2026-12-11). gpt-4o escribe markdown ("**Cama Bali**",
+// "### Opciones", "[catálogo](https://…)"), y ni Instagram ni WhatsApp lo entienden: en
+// Instagram el cliente veía los asteriscos tal cual. WhatsApp usa *negrita* y _cursiva_ de un
+// solo signo; Instagram no tiene formato, así que se quita. Los enlaces van sueltos, que los
+// dos canales los vuelven clicables.
+function formatoParaCanal(texto, canal) {
+  let t = String(texto ?? '');
+  // ![foto](url): la foto va aparte, como imagen.
+  t = t.replace(/!\[[^\]]*\]\([^)\s]*\)/g, '');
+  // [texto](url) → "texto: url" (o solo la url si el texto ya es una url).
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, et, url) =>
+    /^https?:\/\//.test(et.trim()) ? url : `${et.trim()}: ${url}`);
+  if (canal === 'instagram') {
+    t = t
+      .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .replace(/(^|[\s(¡¿])\*([^*\n]+)\*(?=[\s.,;:!?)]|$)/gm, '$1$2')
+      .replace(/^([ \t]*)[*-][ \t]+/gm, '$1• ');
+  } else {
+    t = t
+      .replace(/^[ \t]*#{1,6}[ \t]+(.+?)[ \t]*$/gm, (_, x) => `*${x.replace(/\*/g, '')}*`)
+      .replace(/\*\*([^*\n]+)\*\*/g, '*$1*')
+      .replace(/__([^_\n]+)__/g, '_$1_')
+      .replace(/^([ \t]*)\*[ \t]+/gm, '$1• ');
+  }
+  return t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+module.exports = { revisarRespuesta, oraciones, sinCamposInternos, quitarEnlacesDeImagenes, formatoParaCanal };

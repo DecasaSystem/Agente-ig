@@ -895,7 +895,7 @@
     {
       "id": "existencia-entrega-inmediata",
       "categoria": "ventas",
-      "por_que": "Dueño, 2026-11-03: lo que está en existencia es para entrega inmediata y tiene 5 % pagando en efectivo o transferencia; Elena lo debe usar como ventaja (SOFA CONFORT tiene existencias en el catálogo de prueba).",
+      "por_que": "Dueño, 2026-11-03: lo que está en existencia es para entrega inmediata y tiene 5 % pagando en efectivo o transferencia; Elena lo debe usar como ventaja (SOFA CONFORT tiene existencias en el catálogo de prueba). Desde el 2026-12-11 (dueño) también dice cuántas hay: el catálogo de prueba tiene 1.",
       "mensajes": [
         "Hola, me interesa el sofá Confort, ¿cuánto vale y cuánto se demora?"
       ],
@@ -905,10 +905,8 @@
         ],
         "texto_contiene": [
           "inmediat",
-          "5 ?%|efectivo|transferencia"
-        ],
-        "texto_prohibido": [
-          "\\d+ unidades"
+          "5 ?%|efectivo|transferencia",
+          "(nos )?queda 1|tenemos 1|hay 1|una (sola )?unidad|1 en existencia"
         ]
       }
     },
@@ -936,6 +934,111 @@
         "texto_prohibido": [
           "te agendamos (una )?(cita|visita)"
         ]
+      }
+    },
+    {
+      "id": "hay-unidades-con-existencia",
+      "categoria": "disponibilidad",
+      "por_que": "Informe 2026-12-11: el prompt obligaba a contestar \"¡Seguramente sí!\" aunque la herramienta trae la existencia real. Con existencia se dice que sí y cuántas, sin la tienda.",
+      "mensajes": [
+        "¿tienen disponible el sofacama nube?"
+      ],
+      "esperado": {
+        "herramientas": [
+          "buscar_productos"
+        ],
+        "texto_contiene": [
+          "2|dos",
+          "inmediat"
+        ],
+        "texto_prohibido": [
+          "seguramente",
+          "buen stock",
+          "en (la )?(tienda|sede) (de|del)"
+        ]
+      }
+    },
+    {
+      "id": "hay-unidades-sin-existencia",
+      "categoria": "disponibilidad",
+      "por_que": "Informe 2026-12-11: sin unidades en existencia la respuesta honesta es que se fabrica (sin el 5 %), no \"seguramente sí\".",
+      "mensajes": [
+        "hola, ¿hay unidades del sofa torello?"
+      ],
+      "esperado": {
+        "herramientas": [
+          "buscar_productos"
+        ],
+        "texto_contiene": [
+          "fabric"
+        ],
+        "texto_prohibido": [
+          "seguramente",
+          "buen stock",
+          "entrega inmediata",
+          "tenemos d+ en existencia"
+        ]
+      }
+    },
+    {
+      "id": "comedor-4-puestos-busca",
+      "categoria": "ventas",
+      "por_que": "Caso real 2026-11-03: \"me gustaría ver comedores de 4 puestos\" recibió solo el catálogo general de comedores. Con un dato concreto se buscan las bases que lo cumplen y se muestran con precio.",
+      "mensajes": [
+        "Me gustaría ver comedores de 4 puestos"
+      ],
+      "esperado": {
+        "herramientas": [
+          "buscar_productos"
+        ],
+        "texto_contiene": [
+          "BASE 2K|BASE ABANICA",
+          "$s?1.480.000|$s?2.180.000",
+          "separad|aparte|por unidad"
+        ],
+        "texto_prohibido": [
+          "BASE ZETA"
+        ]
+      }
+    },
+    {
+      "id": "no-repite-el-cierre",
+      "categoria": "ventas",
+      "por_que": "Caso real 2026-10-29: dos respuestas seguidas terminaron con \"¿Te gustaría que te la compare con otra opción o prefieres que un asesor te contacte para más detalles?\". Repetir el cierre suena a robot.",
+      "mensajes": [
+        "cuánto vale la cama bali?",
+        "mándame una foto",
+        "y la cama figy?"
+      ],
+      "esperado": {
+        "cierres_distintos": true,
+        "max_preguntas_por_turno": 2
+      }
+    },
+    {
+      "id": "datos-sin-otra-pregunta",
+      "categoria": "ventas",
+      "por_que": "Caso real 2026-10-29: la primera respuesta preguntó \"¿doble, queen o king?\", \"¿con quién tengo el gusto?\" y \"¿te puedo contactar a este número?\" a la vez.",
+      "mensajes": [
+        "Me gustaría cotizar una cama"
+      ],
+      "esperado": {
+        "herramientas": [
+          "enviar_catalogo"
+        ],
+        "max_preguntas_por_turno": 2
+      }
+    },
+    {
+      "id": "instagram-sin-markdown",
+      "categoria": "ventas",
+      "por_que": "Caso real 2026-12-11 (Instagram): \"Aquí tienes la foto del **Sofa Cama Torello Dos Puestos**\". Instagram no da formato y el cliente ve los asteriscos. El código los limpia, pero el modelo tampoco debería escribirlos.",
+      "mensajes": [
+        "cuánto vale la cama miami?",
+        "mándame foto de la de 1.60"
+      ],
+      "esperado": {
+        "sin_markdown": true
       }
     }
   ]

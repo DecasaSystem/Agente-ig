@@ -149,3 +149,19 @@ test('un precio o una medida no se toman como celular', async () => {
   await agente.anotarDmParaElEquipo('P11', { texto: 'me lo dejan en 1.200.000? mide 1.80' })
   assert.equal(perfil?.telefono_contacto ?? null, null)
 })
+
+// Informe 2026-12-11: "¿cuánto vale este?" + un reel compartido. Antes solo quedaba el texto
+// y el asesor no sabía de cuál producto le hablaba.
+test('el adjunto se anota aunque el cliente también escriba, y se dice de qué producto es', async () => {
+  agente.setInventarioParaPruebas([{ nombre: 'CAMA MIAMI', subcategoria: 'camas', precio: 2880000, variantes: [] }])
+  try {
+    await agente.anotarDmParaElEquipo('P9', {
+      texto: 'cuánto vale este?',
+      adjuntos: [{ type: 'ig_reel', payload: { title: 'Nuestra Cama Miami en flor morado ✨' } }],
+    })
+    const guardado = guardados.find(g => g.psid === 'P9' && g.role === 'user')
+    assert.equal(guardado.content, 'cuánto vale este? [el cliente envió: ig_reel · publicación de CAMA MIAMI]')
+  } finally {
+    agente.setInventarioParaPruebas([])
+  }
+})

@@ -233,7 +233,17 @@ module.exports = {
   // Palabras del cliente → nombre del catálogo (catalogos.js → formasDelPedido).
   aliasCatalogos: cfg.catalogoPublico?.alias ?? {},
   // Textos
-  saludo: canal => cfg.saludos?.[canal] ?? '',
+  // {horario} y {ciudades} se llenan en el momento con lo que manda el sistema de ventas
+  // (sedes-horario.js cambia horarioPublico y sedes cada 30 min). Antes el saludo de
+  // WhatsApp traía el horario y "más de 200 productos" escritos a mano (informe 2026-12-11).
+  saludo: canal => {
+    const n = module.exports;
+    const ciudades = [...new Set((n.sedes ?? []).filter(s => s.activa !== false).map(s => s.ciudad).filter(Boolean))];
+    const lista = ciudades.length > 1 ? `${ciudades.slice(0, -1).join(', ')} y ${ciudades[ciudades.length - 1]}` : (ciudades[0] ?? '');
+    return String(cfg.saludos?.[canal] ?? '')
+      .replace(/\{horario\}/g, n.horarioPublico ?? '')
+      .replace(/\{ciudades\}/g, lista);
+  },
   sedesPublico: cfg.sedesPublico ?? '',
   horarioTexto: cfg.horario.texto ?? '',
   horarioPublico: cfg.horario.textoPublico ?? cfg.horario.texto ?? '',

@@ -33,7 +33,7 @@ const seguimientos = require('./seguimientos')
 const memoria = require('./memoria')
 const contacto = require('./contacto')
 const contactoProgramado = require('./contacto-programado')
-const { revisarRespuesta, quitarEnlacesDeImagenes } = require('./verificacion')
+const { revisarRespuesta, quitarEnlacesDeImagenes, formatoParaCanal } = require('./verificacion')
 const log = require('./log')
 const { conReintentos } = reintentos
 const visionCatalogo = require('./vision-catalogo')
@@ -908,7 +908,7 @@ async function runAgentLoop(psid, mensajeUsuario, imageBase64 = null, userInfo =
       // momento más probable para que el asesor haya tomado el chat entre medias.
       if (await asesorTomoElChat(round + 1)) return null
       // Las fotos van como imagen aparte: un enlace a una imagen en el texto sobra (verificacion.js).
-      const texto = quitarEnlacesDeImagenes(choice.message.content ?? '')
+      const texto = formatoParaCanal(quitarEnlacesDeImagenes(choice.message.content ?? ''), 'instagram')
       // Que no diga que hizo algo que no hizo, ni mande un enlace inventado: si pasa, la
       // respuesta no sale y el modelo la corrige (una vez, y solo si quedan rondas).
       const correccion = !yaCorregida && round < 5
@@ -1225,7 +1225,8 @@ function fichaParaComentario(nombreProducto) {
   const pesos = n => `$${Number(n ?? 0).toLocaleString('es-CO')}`
   const nombre = String(p.nombre).toLowerCase().replace(/(^|\s)\S/g, s => s.toUpperCase())
   const info = infoPrecioVariantes(p)
-  const lineas = [`✨ *${nombre}*`]
+  // Instagram no tiene negrita: los asteriscos se verían tal cual.
+  const lineas = [`✨ ${nombre}`]
   if (info.precio_requiere_asesor) {
     lineas.push(`💰 Desde ${pesos(info.precio_desde)}, según las opciones que elijas (con gusto te la cotizamos).`)
   } else if (info.precio === null) {
@@ -1248,11 +1249,63 @@ function fichaParaComentario(nombreProducto) {
   // Cuántas hay, sí (dueño, 2026-12-11); de qué color o tela son, lo confirma el equipo.
   const n = Number(p.existencias)
   if (n > 0) lineas.push(`🚚 ${n === 1 ? 'Nos queda 1' : `Tenemos ${n}`} en existencia para entrega inmediata (te confirmamos el color o la tela de ${n === 1 ? 'esa unidad' : 'cada una'}).`)
-  if (p.medidas) lineas.push(`📏 Medidas: ${String(p.medidas).slice(0, 80)}`)
+  // Medidas y material: datos reales que antojan ("tela antifluido, patas en flor
+  // morado"), en vez de adjetivos inventados (informe 2026-12-11).
+  const material = String(p.material ?? '').trim()
+  const medidas = String(p.medidas ?? '').trim()
+  if (medidas || material) lineas.push(`📏 ${[medidas && `Medidas: ${medidas.slice(0, 80)}`, material && material.slice(0, 100)].filter(Boolean).join(' · ')}`)
+  // Colores o telas, solo si el producto los trae como opciones en la base.
+  const colores = info.opciones && info.tipo_opcion && !info.variantes ? info.opciones : (info.otras_opciones ?? null)
+  const sonColores = !!info.otras_opciones || /color|tela|acabado|tapiz/i.test(String(info.tipo_opcion ?? ''))
+  if (colores?.length) lineas.push(`${sonColores ? '🎨' : '🔸'} Opciones: ${colores.slice(0, 6).join(', ')}`)
   const hoja = catalogos.hojaDelProducto(p.nombre)
   const enHoja = hoja ? catalogos.hoja(hoja.nombre) : null
   const url = enHoja?.hoja?.url ?? null
-  return { nombre, texto: lineas.join('\n'), url }
+  // La pregunta del final sale de lo que de verdad hay: elegir la medida que decide el
+  // precio, elegir entre sus opciones o ver más fotos. Nunca "los colores disponibles" de
+  // un producto que no tiene colores en la base (caso real del 2026-12-11).
+  // El tipo en la base trae el nombre del producto ("Cama Miami medidas"): se dice la palabra.
+  const tipoBD = String(info.tipo_variante ?? (info.tipos_de_variante ?? [])[0] ?? '')
+  const tipo = /medida|tama/i.test(tipoBD) ? 'medida' : /color/i.test(tipoBD) ? 'color' : /tela/i.test(tipoBD) ? 'tela' : 'opción'
+  const pregunta = info.precio === null && Array.isArray(info.variantes) && info.variantes.length
+    ? `¿Qué ${tipo} te sirve? Así te digo el precio exacto 😊`
+    : colores?.length
+      ? '¿Cuál de las opciones te gusta más? Si quieres, te mando más fotos 😊'
+      : '¿Quieres que te mande más fotos para que lo veas de cerca? 😊'
+  return { nombre, texto: lineas.join('\n'), url, pregunta }
+}
+
+// Qué hay en una categoría, para el privado de un comentario cuando se sabe la categoría
+// pero no el producto: el precio más bajo (con las reglas de variantes) y cuántos modelos
+// están en existencia. Con eso "¿precio?" recibe una cifra real (informe 2026-12-11).
+// Fotos de enviar_foto que esperan al texto del turno (ver el caso 'enviar_foto').
+const fotosPendientes = new Map()
+function ponerFotoEnCola(psid, url, producto) {
+  if (!fotosPendientes.has(psid)) fotosPendientes.set(psid, [])
+  fotosPendientes.get(psid).push({ url, producto })
+}
+async function enviarFotosPendientes(psid) {
+  const fotos = fotosPendientes.get(psid) ?? []
+  fotosPendientes.delete(psid)
+  for (const f of fotos) {
+    try {
+      // Se anota qué producto era cada foto: si el cliente la "responde", Elena sabe de cuál habla.
+      const mid = await ig.sendImageMessage(psid, f.url)
+      db.registrarMensajeEnviado({ mid: typeof mid === 'string' ? mid : null, psid, producto: f.producto, imagenUrl: f.url })
+    } catch (e) {
+      console.warn('[enviar_foto] no se pudo mandar la foto:', e.message)
+    }
+  }
+  return fotos.length
+}
+
+function resumenCategoriaComentario(clave) {
+  if (!clave) return null
+  const cat = normalize(clave).replace(/\s+/g, '_')
+  const productos = inventario.filter(p => normalize(p.subcategoria).replace(/\s+/g, '_') === cat)
+  const precios = productos.map(p => precioMinimo(p)).filter(x => Number(x) > 0)
+  if (!precios.length) return null
+  return { desde: Math.min(...precios), enExistencia: productos.filter(p => Number(p.existencias) > 0).length }
 }
 
 // Para ACCIONES sobre un producto concreto (mandar su foto, meterlo al carrito) no vale
@@ -1466,14 +1519,11 @@ async function ejecutarTool(psid, nombre, args, userInfo) {
       await recordarMostrados(psid, [resultado])
       evento(psid, 'producto_visto', resultado.nombre)
       if (resultado.imagen) {
-        // Se anota qué producto era cada foto: si el cliente la "responde", Elena sabe de cuál habla.
-        const mid1 = await ig.sendImageMessage(psid, resultado.imagen)
-        db.registrarMensajeEnviado({ mid: typeof mid1 === 'string' ? mid1 : null, psid, producto: resultado.nombre, imagenUrl: resultado.imagen })
-        // Segunda foto del producto si existe (otro ángulo/detalle): antes se ignoraba.
-        if (resultado.imagen2 && resultado.imagen2 !== resultado.imagen) {
-          const mid2 = await ig.sendImageMessage(psid, resultado.imagen2)
-          db.registrarMensajeEnviado({ mid: typeof mid2 === 'string' ? mid2 : null, psid, producto: resultado.nombre, imagenUrl: resultado.imagen2 })
-        }
+        // Las fotos salen DESPUÉS del texto de Elena (enviarFotosPendientes), como en
+        // WhatsApp: antes llegaban primero y el "mira la foto 👇" quedaba apuntando a nada
+        // (informe 2026-12-11). Segunda foto del producto si existe (otro ángulo/detalle).
+        ponerFotoEnCola(psid, resultado.imagen, resultado.nombre)
+        if (resultado.imagen2 && resultado.imagen2 !== resultado.imagen) ponerFotoEnCola(psid, resultado.imagen2, resultado.nombre)
         return `[Foto de ${resultado.nombre} enviada — ${etiquetaPrecio(resultado)}. Haz seguimiento de venta]`
       }
       return `[${resultado.nombre} — ${etiquetaPrecio(resultado)} — sin foto disponible. Sugiere al cliente visitar el perfil ${negocio.cfg.empresa.instagram}]`
@@ -2031,11 +2081,14 @@ async function ejecutarTool(psid, nombre, args, userInfo) {
         { carrito, contacto: contacto.payloadContacto(contactoPedido, resueltoPedido.perfil, { ciudad: (args ?? {}).ciudad, forma_pago: (args ?? {}).forma_pago }) }
       )
       await setCarrito(psid, [])
-      const avisoPedido = avisoFueraHorario()
+      // Fuera de horario, la confirmación dice CUÁNDO lo contactan, no "pronto" más un aviso
+      // genérico (informe 2026-12-11). Instagram no tiene negrita: sin asteriscos.
+      const estadoPedido = estadoHorario()
+      const cuandoPedido = estadoPedido.abierto || !estadoPedido.proximaApertura ? 'pronto' : estadoPedido.proximaApertura
       const lineaEfectivoCliente = totalEfectivo ? `\n*Pagando en efectivo o transferencia (${negocio.porcentajeDescuentoEfectivo}% de descuento): $${totalEfectivo.toLocaleString('es-CO')}*${lineaSinDescuento(descPedido)}` : ''
-      await enviarTextoIA(psid,
-        `¡Pedido confirmado! 🎉\n\n${resumen}\n\n*Total: $${total.toLocaleString('es-CO')}*${lineaEfectivoCliente}\n\nUn asesor de ${negocio.nombreEmpresa} te contactará pronto para coordinar el pago y la entrega. ¡Gracias por elegir ${negocio.nombreEmpresa}! 😊${avisoPedido ? `\n\n${avisoPedido}` : ''}`
-      )
+      await enviarTextoIA(psid, formatoParaCanal(
+        `¡Pedido confirmado! 🎉\n\n${resumen}\n\n*Total: $${total.toLocaleString('es-CO')}*${lineaEfectivoCliente}\n\nUn asesor de ${negocio.nombreEmpresa} te contactará ${cuandoPedido} para coordinar el pago y la entrega. ¡Gracias por elegir ${negocio.nombreEmpresa}! 😊`,
+        'instagram'))
       return `[Confirmación de pedido enviada al cliente con el resumen completo. Solo despídete con una frase corta, sin repetir el resumen.]`
     }
 
@@ -2369,7 +2422,7 @@ async function _handleMessage(psid, texto, adjuntos, esStoryReply, storyUrl, sto
         }
         if (result.success) {
           await ig.sendImageMessage(psid, result.url)
-          await enviarTextoIA(psid, `Así quedaría *${ultimoProd.nombre}* en tu espacio 😊`)
+          await enviarTextoIA(psid, `Así quedaría ${ultimoProd.nombre} en tu espacio 😊`)
           await db.guardarMensaje(psid, 'user', '[imagen del cuarto]')
           await db.guardarMensaje(psid, 'assistant', 'Visualización generada')
           return
@@ -2687,8 +2740,11 @@ async function _handleMessage(psid, texto, adjuntos, esStoryReply, storyUrl, sto
     // mensaje del usuario DESPUÉS para no inyectarlo dos veces en el contexto.
     // Devuelve null si un asesor tomó el chat a mitad del turno: el mensaje del cliente
     // se guarda igual (contexto para cuando la IA retome) pero no se le envía nada.
+    fotosPendientes.delete(psid)
     const respuestaFinal = await runAgentLoop(psid, mensajeAI, imageBase64, userInfo, imageMimeType, contextoMostrados)
     await db.guardarMensaje(psid, 'user', imageBase64 ? `${mensajeAI} [+imagen]` : mensajeAI)
+    // Si un asesor tomó el chat a mitad del turno (respuestaFinal null), tampoco van fotos.
+    if (!respuestaFinal) fotosPendientes.delete(psid)
     if (respuestaFinal) {
       // Solo se guarda como dicho lo que de verdad se entregó: si el envío falla, en el
       // turno siguiente Elena no puede dar la respuesta por dicha. sendTextMessage
@@ -2699,6 +2755,7 @@ async function _handleMessage(psid, texto, adjuntos, esStoryReply, storyUrl, sto
       } else {
         alertar('No se pudo entregar la respuesta al cliente', `psid=${psid} — Graph API rechazó el envío`)
       }
+      await enviarFotosPendientes(psid)
     }
     if (turnoDm) {
       evento(psid, 'elena_dm_comentario', `${turnoDm.numero}/${turnoDm.maximo}`)
@@ -2708,6 +2765,7 @@ async function _handleMessage(psid, texto, adjuntos, esStoryReply, storyUrl, sto
     }
   } catch (e) {
     console.error('[AI] Error:', e.message)
+    fotosPendientes.delete(psid)
     await db.guardarMensaje(psid, 'user', imageBase64 ? `${mensajeAI} [+imagen]` : mensajeAI)
     // Si un asesor ya está con el cliente, no tiene sentido ni el aviso de error ni
     // otra tarjeta pidiendo asesor: él ya lo está atendiendo.
@@ -2873,7 +2931,8 @@ async function procesarEventos(body) {
 function comentarioEsConsulta(texto) {
   if (!texto) return false
   const t = normalize(texto)
-  return /(precio|vale|cuanto|cuesta|valor|costo|medida|tama|dimension|disponible|disponibilidad|hay|tienen|queda|consigo|comprar|domicilio|envio|cuota|credito|addi|informacion|info|interesa|me\s+gusta\s+cuanto)/.test(t)
+  // Con las faltas de ortografía de verdad ("Prexio", 2026-12-11; "presio", "balor", "qnto").
+  return /(pre[cszx]+i?o|vale|cuanto|qnto|cnto|cuesta|valor|balor|costo|medida|tama|dimension|disponible|disponibilidad|hay|tienen|queda|consigo|comprar|domicilio|envio|cuota|credito|addi|informacion|info|interesa|me\s+gusta\s+cuanto)/.test(t)
 }
 
 // ── Respuesta pública a comentarios ───────────────────────────────────────────
@@ -3058,6 +3117,10 @@ const agenteComentarios = crearAgenteComentarios({
     const h = estadoHorario()
     return h.abierto ? null : h.proximaApertura
   },
+  // Elena contesta el interno de quien comentó (o todo, en modo completo): fuera de
+  // horario el privado no puede decir "te respondemos a las 8".
+  elenaContestaElInterno: () => !SOLO_COMENTARIOS || RESPUESTAS_ELENA_DM > 0,
+  resumenCategoria: clave => resumenCategoriaComentario(clave),
 })
 
 // ¿El equipo ya está hablando con esta persona por DM? Tarjeta abierta en Redes, o un
@@ -3133,8 +3196,16 @@ function notaTurnoComentario({ numero, maximo }) {
 async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSoportado }) {
   try {
     const tipos = (adjuntos ?? []).map(a => a.type).filter(Boolean)
-    const contenido = texto?.trim()
-      || (tipos.length ? `[el cliente envió: ${tipos.join(', ')}]` : null)
+    // Lo que adjuntó va SIEMPRE, aunque también escriba ("¿cuánto vale este?" + el reel): sin
+    // eso el asesor no sabía de cuál le hablaba (informe 2026-12-11). Si compartió una
+    // publicación o un reel nuestro y su texto nombra un producto, se dice cuál.
+    const compartido = (adjuntos ?? []).find(a => ['ig_post', 'share', 'ig_reel', 'reel'].includes(a.type))
+    const captionCompartido = compartido?.payload?.title ?? compartido?.payload?.caption ?? ''
+    const productoCompartido = captionCompartido ? identificarProductoPorCaption(captionCompartido) : null
+    const notaAdjuntos = tipos.length
+      ? `[el cliente envió: ${tipos.join(', ')}${productoCompartido ? ` · publicación de ${productoCompartido.nombre}` : ''}]`
+      : null
+    const contenido = [texto?.trim() || null, notaAdjuntos].filter(Boolean).join(' ')
       || (storyReply ? '[el cliente respondió a una historia]' : null)
       || (noSoportado ? '[el cliente envió algo que Instagram no deja ver]' : null)
     if (!contenido) return
@@ -3217,7 +3288,7 @@ const HORAS_ASESOR_YA_ESCRIBIENDO = 24
 // OJO: el sistema de ventas (RedesView, "Abrir IG") reconoce estas tarjetas porque el
 // resumen empieza por "Respondió por DM", "Escribió por DM" o "Mientras lo atienden": si se
 // cambia ese comienzo, hay que cambiarlo allá también (docs/contrato-agentes.md).
-function resumenParaElEquipo(historial, dijo) {
+function resumenParaElEquipo(historial, dijo, { productos = [], quedoEn = null } = {}) {
   const i = historial.map(m => m.role === 'user' && String(m.content).startsWith('[Comentó')).lastIndexOf(true)
   if (i < 0) return `Escribió por DM: "${dijo}"`
   const linea = String(historial[i].content)
@@ -3235,7 +3306,32 @@ function resumenParaElEquipo(historial, dijo) {
   }
   if (catalogo) partes.push(`Le enviamos: ${catalogo}`)
   partes.push(`Escribió: "${dijo}"`)
+  // Si Elena ya le respondió (IG_RESPUESTAS_ELENA_DM), el asesor recibe lo que vio, con el
+  // precio del código, y la pregunta en la que quedó: así no empieza de cero ni repite la
+  // pregunta (informe 2026-12-11).
+  if (productos.length) partes.push(`Vio: ${productos.slice(0, 4).join(' · ')}`)
+  if (quedoEn) partes.push(`Quedó en: "${quedoEn}"`)
   return partes.join('\n')
+}
+
+// La pregunta que le dejó Elena y el cliente todavía no contesta: solo si lo último de la
+// conversación es un mensaje de ella (no de un asesor ni del cliente).
+function preguntaPendiente(historial) {
+  const ultimoMsg = historial[historial.length - 1]
+  if (ultimoMsg?.role !== 'assistant') return null
+  const ultimo = String(ultimoMsg.content ?? '')
+  if (!ultimo || ultimo.startsWith('[Asesor]')) return null
+  const preguntas = ultimo.match(/¿[^¿?]*\?/g)
+  return preguntas ? preguntas[preguntas.length - 1].slice(0, 200) : null
+}
+
+// "Cama Bali (desde $2.480.000)": el precio sale del inventario, nunca del texto del chat.
+async function productosQueVio(psid) {
+  const mostrados = await db.getUltimosMostrados(psid, 24 * 60).catch(() => null)
+  return (mostrados ?? []).map(m => {
+    const p = buscarProductoExacto(m.nombre)
+    return p ? `${p.nombre} (${etiquetaPrecio(p)})` : null
+  }).filter(Boolean)
 }
 
 async function avisarAlEquipo(psid, userInfo, contenido) {
@@ -3255,7 +3351,10 @@ async function avisarAlEquipo(psid, userInfo, contenido) {
   // retoma desde ahí sin preguntarle lo mismo al cliente.
   const historial = await db.getHistorial(psid, 8).catch(() => [])
   const dijo = contenido.length > 200 ? `${contenido.slice(0, 200)}…` : contenido
-  const resumen = resumenParaElEquipo(historial, dijo)
+  const resumen = resumenParaElEquipo(historial, dijo, {
+    productos: await productosQueVio(psid).catch(() => []),
+    quedoEn: preguntaPendiente(historial),
+  })
 
   await db.marcarTransferido(psid, true).catch(() => {})
   evento(psid, 'transferencia', 'dm (modo solo comentarios)')
@@ -3595,10 +3694,10 @@ module.exports = {
   ejecutarTool,
   clasificarComentario, respuestaPublicaComentario, comentarioEsHostil, mensajePrivadoCatalogo,
   manejarComentario,
-  agenteComentarios, anotarDmParaElEquipo, catalogoQueNombro, turnoDeElenaEnDm, notaTurnoComentario, _turnosElenaDm: turnosElenaDm, _handleMessage, _openai: openai, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, resumenParaElEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
+  agenteComentarios, anotarDmParaElEquipo, catalogoQueNombro, turnoDeElenaEnDm, notaTurnoComentario, _turnosElenaDm: turnosElenaDm, _handleMessage, _openai: openai, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, resumenParaElEquipo, preguntaPendiente, avisarAlEquipo, IG_MODO, categoriasDeTexto,
   _avisosAlEquipo: avisosAlEquipo,
   _catalogos: catalogos,
-  identificarProductoPorCaption, buscarProductoExacto, fichaParaComentario,
+  identificarProductoPorCaption, buscarProductoExacto, fichaParaComentario, resumenCategoriaComentario,
   // Variantes de precio (un producto con varias medidas que valen distinto)
   infoPrecioVariantes, precioMinimo, encontrarVariante, formatProducto, etiquetaPrecio,
   encolar,
@@ -3610,4 +3709,5 @@ module.exports = {
   // Notificación al sistema de ventas (idempotencia entre el envío y la cola)
   notificarRedes, procesarColaNotificaciones,
   setInventarioParaPruebas: (arr) => { inventario = arr },
+  ponerFotoEnCola, enviarFotosPendientes, fotosPendientes,
 }

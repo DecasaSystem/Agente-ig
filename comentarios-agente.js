@@ -177,11 +177,20 @@ const SUGERENCIA_CELULAR = '📲 Si quieres una asesoría más completa, puedes 
 // Ejemplos para cuando no se sabe qué le gustó (la sospecha de la foto va de primero).
 const EJEMPLOS_GENERALES = ['sofás', 'comedores', 'sillas', 'relojes', 'camas']
 
+// El privado termina SIEMPRE en una pregunta que acerca a decidir, y es lo último que lee
+// (informe 2026-12-11: el horario y el celular quedaban después y la pregunta se perdía).
 const CIERRES = [
-  'Cualquier pregunta que tengas, escríbenos con confianza 😊',
-  'Mira con calma y cuéntanos qué te gusta, con gusto te ayudamos 😊',
-  'Si algo te llama la atención, pregúntanos lo que quieras 🤗',
+  '¿Cuál te gustó más? Cuéntanos y te damos su precio exacto y más fotos 😊',
+  '¿Alguno te llamó la atención? Dinos cuál y te contamos todo: precio, medidas y fotos 🤗',
+  '¿Cuál te imaginas en tu espacio? Cuéntanos y te ayudamos a elegir 😊',
 ]
+
+const pesosCO = n => `$${Number(n ?? 0).toLocaleString('es-CO')}`
+
+// Quita las preguntas del saludo de la IA: la pregunta del privado la pone el sistema, al
+// final (caso real del 2026-12-11: "¿En qué podemos ayudarte hoy?" + catálogo + "cuéntanos
+// qué te gusta").
+const sinPreguntas = s => String(s ?? '').replace(/\s*¿[^?]*\?/g, '').trim()
 
 const elegirAzar = (lista, azar = Math.random) => lista[Math.floor(azar() * lista.length) % lista.length]
 
@@ -228,13 +237,13 @@ function construirPromptSistema(negocio) {
     '"respuesta_publica" (va debajo del comentario y la lee todo el mundo):',
     '- Una o dos frases cortas (máximo 200 caracteres), con uno o dos emojis. Varía la redacción, no uses siempre la misma frase.',
     '- PROHIBIDO dar precios, cifras, medidas, disponibilidad, enlaces, promociones o datos del producto.',
-    '- consulta: dile, con tus palabras, que ya le escribimos al interno / por privado para darle la información.',
+    '- consulta: dile, con tus palabras, que ya le escribimos al interno / por privado para darle la información. Si "lo_que_le_interesa" trae un producto o un mueble, nómbralo con cariño (por ejemplo "¡El sofá cama Torello es una belleza! Te escribimos al interno con el precio y las medidas 😊"): quien lee los comentarios ve que le respondimos de ESE producto. Sin precio ni datos.',
     '- elogio: agradece de forma cercana (por ejemplo, que aquí estamos siempre para servirle).',
     '- queja: empatía breve y que ya le escribimos al interno para ayudarle. No discutas, no admitas culpa ni prometas nada.',
     '- ubicacion / horario: dile que ya le escribimos al interno con la dirección / el horario. NO escribas direcciones ni horas.',
     '- ignorar: deja "".',
     '',
-    '"saludo_privado" (para consulta, queja, ubicacion y horario; si no, ""): el inicio del primer mensaje que le llega por DM. Máximo dos frases, sin precios, cifras ni enlaces.',
+    '"saludo_privado" (para consulta, queja, ubicacion y horario; si no, ""): el inicio del primer mensaje que le llega por DM. Máximo dos frases, sin precios, cifras ni enlaces. Salvo en una queja, SIN preguntas: la pregunta la pone el sistema al final del mensaje.',
     '- consulta: salúdalo y dale la bienvenida a la tienda. Si "lo_que_le_interesa" trae algo, menciónalo con naturalidad (el sistema agrega después los datos de ese producto, o el catálogo: no los menciones tú). Si "lo_que_le_interesa" es null, NO nombres NINGÚN mueble ni producto, ni lo adivines por la publicación: solo saluda (el sistema le pregunta después qué le gustó).',
     '- Si "ya_le_escribimos" es true, no le des la bienvenida como si fuera nuevo: salúdalo de nuevo.',
     '- queja: salúdalo, lamenta lo ocurrido y pídele que nos cuente qué pasó y su número de pedido si lo tiene.',
@@ -286,6 +295,13 @@ function crearAgenteComentarios(deps) {
     // ¿Cuándo responde el equipo, si ahora no hay nadie? null = hay alguien atendiendo.
     // index.js lo saca de core/horario.js ("mañana a partir de las 8am").
     proximaAtencion = () => null,
+    // ¿Elena contesta el interno cuando el cliente responde? (IG_RESPUESTAS_ELENA_DM > 0 o
+    // modo completo). Si sí, fuera de horario no se le dice "te respondemos a las 8": sería
+    // falso, Elena le contesta en el acto.
+    elenaContestaElInterno = () => false,
+    // Qué hay en una categoría, del inventario: { desde, enExistencia } o null. Con eso
+    // "¿precio?" recibe un precio real aunque no se sepa el producto exacto.
+    resumenCategoria = () => null,
     // Retraso humano antes de responder (segundos). En las pruebas, 0.
     retrasoSegundos = () => 30 + Math.round(Math.random() * 60),
     maxDmPorHora = 60,
@@ -407,14 +423,36 @@ function crearAgenteComentarios(deps) {
     return c?.url && c.fuente !== 'portada' ? c : null
   }
 
+  // El privado, en este orden (informe 2026-12-11): lo que le contamos → cuándo le
+  // contestan, si estamos fuera de horario → la sugerencia del celular → la pregunta, que
+  // es lo último que lee y lo deja decidiendo.
   // Fuera de horario (un sábado en la tarde, un domingo, un festivo) se le dice con
-  // naturalidad cuándo le contestan, para que no sienta que lo dejaron hablando solo.
+  // naturalidad cuándo le contestan, para que no sienta que lo dejaron hablando solo. Si
+  // Elena contesta el interno, se le dice eso: el asesor solo confirma lo que haga falta.
   function mensajePrivado(decision, datos) {
-    const base = armarPrivado(decision, datos)
+    const { cuerpo, pregunta } = armarPrivadoSinCelular(decision, datos)
     let cuando = null
     try { cuando = proximaAtencion() } catch { cuando = null }
-    if (!cuando) return base
-    return `${base}\n\nTe cuento que en este momento estamos fuera de horario, pero ${cuando} te respondemos con todo el gusto 🙌`
+    let horario = null
+    if (cuando) {
+      let contesta = false
+      try { contesta = !!elenaContestaElInterno() } catch { contesta = false }
+      horario = contesta && decision.tipo !== 'queja'
+        ? `Si nos escribes ahora, te respondemos por aquí mismo 😊 Y lo que haya que confirmar con un asesor te lo confirmamos ${cuando}.`
+        : `Te cuento que en este momento estamos fuera de horario, pero ${cuando} te respondemos con todo el gusto 🙌`
+    }
+    return [cuerpo, horario, decision.tipo === 'queja' ? null : SUGERENCIA_CELULAR, pregunta].filter(Boolean).join('\n\n')
+  }
+
+  // "💰 En camas tenemos opciones desde $1.280.000 y 4 modelos en existencia para entrega
+  // inmediata." Cifras del inventario (index.js → resumenCategoria), nunca del modelo.
+  function lineaCategoria(interes, nombreCat) {
+    let r = null
+    try { r = interes ? resumenCategoria(interes.clave) : null } catch { r = null }
+    if (!r || !(Number(r.desde) > 0)) return null
+    const n = Number(r.enExistencia) || 0
+    const existencia = n > 0 ? ` y ${n === 1 ? '1 modelo' : `${n} modelos`} en existencia para entrega inmediata` : ''
+    return `💰 En ${nombreCat} tenemos opciones desde ${pesosCO(r.desde)}${existencia}.`
   }
 
   // "relojes, sofás, comedores o sillas": lo que la foto parece (si algo) y otros de lo que
@@ -432,25 +470,24 @@ function crearAgenteComentarios(deps) {
   }
 
   function preguntaConEjemplos(posible) {
-    const general = catalogoGeneral()
-    return `¿Qué fue lo que más te gustó de la publicación? Cuéntanos, por ejemplo: ${ejemplosPara(posible)}, y te mandamos ese catálogo con fotos y medidas 😊` +
-      (general ? `\n\nMientras tanto, aquí puedes ver todos nuestros catálogos 👇\n${general}` : '')
+    return `¿Qué fue lo que más te gustó de la publicación? Cuéntanos, por ejemplo: ${ejemplosPara(posible)}, y te mandamos ese catálogo con fotos y medidas 😊`
   }
 
   // Dueño, 2026-12-10: recomendarle (sin obligarlo) que nos deje su celular para asesorarlo
-  // mejor. Va al final de todos los privados menos el de una queja. Si lo deja, index.js lo
-  // guarda en su perfil y sale en la tarjeta del equipo (Clientes → Redes).
-  function armarPrivado(decision, opciones) {
-    const mensaje = armarPrivadoSinCelular(decision, opciones)
-    return decision.tipo === 'queja' ? mensaje : `${mensaje}\n\n${SUGERENCIA_CELULAR}`
-  }
-
+  // mejor. Va en todos los privados menos el de una queja, justo antes de la pregunta final
+  // (mensajePrivado). Si lo deja, index.js lo guarda en su perfil y sale en la tarjeta del
+  // equipo (Clientes → Redes).
+  //
+  // Devuelve { cuerpo, pregunta }: lo que le contamos y la pregunta que lo deja decidiendo.
   function armarPrivadoSinCelular(decision, { interes, posible = null, yaLeEscribimos, respaldoMuebles }) {
     if (decision.tipo === 'queja') {
-      return textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles, 'saludo') ?? elegirAzar(RESPALDO_SALUDO.queja, azar)
+      return { cuerpo: textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles, 'saludo') ?? elegirAzar(RESPALDO_SALUDO.queja, azar), pregunta: null }
     }
-    const saludo = textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles, 'saludo')
-      ?? elegirAzar(yaLeEscribimos ? RESPALDO_SALUDO.deNuevo : RESPALDO_SALUDO.nuevo, azar)
+    const saludoIA = textoValido(decision.saludoPrivado, MAX_SALUDO, respaldoMuebles, 'saludo')
+    // La pregunta la pone el sistema: si el saludo de la IA trae una ("¿En qué podemos
+    // ayudarte hoy?"), quedan dos que se pisan (casos reales del 2026-12-10 y 2026-12-11).
+    const sinPregunta = sinPreguntas(saludoIA)
+    const saludo = sinPregunta.length >= 8 ? sinPregunta : elegirAzar(yaLeEscribimos ? RESPALDO_SALUDO.deNuevo : RESPALDO_SALUDO.nuevo, azar)
     const cat = catalogoDe(interes)
     const nombreCat = interes ? String(interes.nombre).toLowerCase() : ''
 
@@ -461,8 +498,7 @@ function crearAgenteComentarios(deps) {
       const partes = [saludo]
       if (info) partes.push(info)
       if (cat) partes.push(`Y si quieres ir mirando, aquí está nuestro catálogo de ${nombreCat} 👇\n${cat.url}`)
-      partes.push('¿Te podemos ayudar con algo más? 😊')
-      return partes.join('\n\n')
+      return { cuerpo: partes.join('\n\n'), pregunta: cat ? '¿Te gustó algo de la publicación? Cuéntanos y te damos su precio y fotos 😊' : '¿Te podemos ayudar con algo más? 😊' }
     }
     // Se sabe QUÉ producto le gustó (lo nombra la publicación, es la foto del catálogo o
     // su nombre sale en la foto): se le habla de ESE producto, no se le manda un catálogo
@@ -470,31 +506,37 @@ function crearAgenteComentarios(deps) {
     let ficha = null
     if (interes?.producto) { try { ficha = fichaProducto(interes.producto) } catch { ficha = null } }
     if (ficha?.texto) {
-      const sinPregunta = String(saludo).replace(/\s*¿[^?]*\?/g, '').trim()
-      const saludoFinal = sinPregunta.length >= 8 ? sinPregunta : elegirAzar(yaLeEscribimos ? RESPALDO_SALUDO.deNuevo : RESPALDO_SALUDO.nuevo, azar)
       const verla = ficha.url ?? cat?.url ?? null
-      return [
-        saludoFinal,
-        ficha.texto,
-        verla ? `Aquí puedes ver más 👇\n${verla}` : null,
-        '¿Quieres que te enviemos más fotos, los colores disponibles o te ayudamos con algo más? 😊',
-      ].filter(Boolean).join('\n\n')
+      return {
+        cuerpo: [saludo, ficha.texto, verla ? `Aquí puedes ver más 👇\n${verla}` : null].filter(Boolean).join('\n\n'),
+        // La pregunta sale de lo que de verdad hay (medidas o colores del producto, fotos):
+        // antes ofrecía "los colores disponibles" de productos sin colores en la base.
+        pregunta: ficha.pregunta ?? '¿Quieres que te mande más fotos para que lo veas de cerca? 😊',
+      }
     }
+    // Se sabe la categoría pero no el producto: precio "desde" y cuántos hay en existencia,
+    // del inventario, para que "¿precio?" reciba un precio (informe 2026-12-11).
+    const enCategoria = lineaCategoria(interes, nombreCat)
     if (cat) {
-      return `${saludo}\n\nTe comparto nuestro catálogo de ${nombreCat} 👇\n${cat.url}\n\n${elegirAzar(CIERRES, azar)}`
+      return {
+        cuerpo: [saludo, enCategoria, `Te comparto nuestro catálogo de ${nombreCat} 👇\n${cat.url}`].filter(Boolean).join('\n\n'),
+        pregunta: elegirAzar(CIERRES, azar),
+      }
     }
     // Sin catálogo que lo respalde no se manda uno cualquiera: se le pregunta, y la
-    // conversación sigue (con el equipo).
+    // conversación sigue.
     if (interes) {
       const general = catalogoGeneral()
-      return `${saludo}\n\nCuéntanos qué te gustó de ${nombreCat} y con gusto te compartimos fotos, medidas y todos los detalles 😊` +
-        (general ? `\n\nY aquí puedes ver todos nuestros catálogos 👇\n${general}` : '')
+      return {
+        cuerpo: [saludo, enCategoria, general ? `Aquí puedes ver todos nuestros catálogos 👇\n${general}` : null].filter(Boolean).join('\n\n'),
+        pregunta: `¿Qué te gustó de ${nombreCat}? Cuéntanos y te compartimos fotos, medidas y precio 😊`,
+      }
     }
-    // La pregunta la hace el sistema: si el saludo de la IA ya trae una ("¿En qué podemos
-    // ayudarte hoy?"), quedan dos seguidas que se pisan (caso real del 2026-12-10).
-    const sinPregunta = String(saludo).replace(/\s*¿[^?]*\?/g, '').trim()
-    const saludoFinal = sinPregunta.length >= 8 ? sinPregunta : elegirAzar(yaLeEscribimos ? RESPALDO_SALUDO.deNuevo : RESPALDO_SALUDO.nuevo, azar)
-    return `${saludoFinal}\n\n${preguntaConEjemplos(posible)}`
+    const general = catalogoGeneral()
+    return {
+      cuerpo: [saludo, general ? `Aquí puedes ver todos nuestros catálogos 👇\n${general}` : null].filter(Boolean).join('\n\n'),
+      pregunta: preguntaConEjemplos(posible),
+    }
   }
 
   // ── Filtros que no necesitan base de datos ni modelo ─────────────────────────────

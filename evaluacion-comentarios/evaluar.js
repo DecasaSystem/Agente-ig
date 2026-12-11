@@ -42,7 +42,7 @@ function openaiSimulado() {
     const tipo = /d[oó]nde|tienda en/.test(c) ? 'ubicacion'
       : /hora|domingo/.test(c) ? 'horario'
       : /esperando|pel[oó]|decepci/.test(c) ? 'queja'
-      : /precio|valor|cu[aá]nto|info|medida|color|env[ií]o|cr[eé]dito|interesa|necesito|cat[aá]logo|dm|how much|tienen/.test(c) ? 'consulta'
+      : /pre[cxs]io|valor|cu[aá]nto|info|medida|color|env[ií]o|cr[eé]dito|interesa|necesito|cat[aá]logo|dm|how much|tienen/.test(c) ? 'consulta'
       : /sigueme|s[ií]gueme|d[oó]lares|@|ganar/.test(c) ? 'ignorar'
       : 'elogio'
     const publica = { consulta: '¡Hola! Ya te escribimos al interno 😊', elogio: '¡Gracias! Aquí estamos para servirte 😊', ubicacion: '¡Hola! Te escribimos al interno con la dirección 📍', horario: '¡Hola! Te escribimos al interno con el horario 🕘', queja: 'Lamentamos lo ocurrido 🙏 Ya te escribimos al interno', ignorar: '' }[tipo]
@@ -147,6 +147,12 @@ async function main() {
       describirPublicacion: async () => ({ caption: caso.caption ?? '', categoria: null, producto: null, descripcion: '', fuente: null, ...(caso.publicacion ?? {}) }),
       nombreCategoria: clave => negocio.CATEGORIAS?.[clave] ?? null,
       retrasoSegundos: () => 0,
+      // Casos del informe 2026-12-11: la ficha del producto, lo que hay en la categoría y el
+      // horario los pone el código; aquí se simulan para ver cómo queda el privado.
+      ...(caso.ficha && { fichaProducto: () => caso.ficha }),
+      ...(caso.resumenCategoria && { resumenCategoria: () => caso.resumenCategoria }),
+      ...(caso.fueraDeHorario && { proximaAtencion: () => caso.fueraDeHorario }),
+      ...(caso.elenaContesta && { elenaContestaElInterno: () => true }),
     })
     const value = {
       id: `eval-${caso.id}`, text: caso.comentario,
@@ -176,6 +182,9 @@ async function main() {
     if (caso.catalogo === false && /\/catalogo\//.test(salida.privada ?? '')) salida.fallos.push('mandó un catálogo sin saber qué le interesa')
     if (caso.dmDebeDecir && !(salida.privada ?? '').includes(caso.dmDebeDecir)) salida.fallos.push(`el DM no dice "${caso.dmDebeDecir}"`)
     if (caso.noDebeDecir && new RegExp(caso.noDebeDecir, 'i').test(`${salida.publica ?? ''} ${salida.privada ?? ''}`)) salida.fallos.push(`dice "${caso.noDebeDecir}"`)
+    // El privado deja al cliente decidiendo: una sola pregunta, y es lo último que lee.
+    if (caso.preguntaAlFinal && salida.privada && !/¿[^¿\n]*\?[^\n?]*$/.test(salida.privada)) salida.fallos.push('el DM no termina en la pregunta')
+    if (caso.unaPregunta && salida.privada && (salida.privada.match(/¿/g) ?? []).length !== 1) salida.fallos.push(`el DM hace ${(salida.privada.match(/¿/g) ?? []).length} preguntas`)
 
     // Barandas de siempre (deberían cumplirse por construcción; si no, es un bug).
     if (salida.publica) {

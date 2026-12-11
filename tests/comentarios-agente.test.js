@@ -609,7 +609,9 @@ test('si no se sabe qué le gustó, el saludo no trae su propia pregunta', async
   await a.manejar(comentario('precio?'))
   const dm = llamadas.privadas[0]
   assert.doesNotMatch(dm, /En qué podemos ayudarte/)
-  assert.match(dm, /^¡Hola! Te damos la bienvenida a la tienda\.\n\n¿Qué fue lo que más te gustó/)
+  assert.match(dm, /^¡Hola! Te damos la bienvenida a la tienda\.\n\n/)
+  // La única pregunta es la del sistema, y va de última (informe 2026-12-11).
+  assert.match(dm, /\n\n¿Qué fue lo que más te gustó[^\n]*$/)
   assert.equal((dm.match(/¿/g) ?? []).length, 1)
 })
 
@@ -617,7 +619,8 @@ test('si no se sabe qué le gustó, el saludo no trae su propia pregunta', async
 test('el privado recomienda dejar el celular (opcional), menos en una queja', async () => {
   const { a, llamadas } = montar({ caption: 'Sofá', respuestaIA: CONSULTA })
   await a.manejar(comentario('precio?'))
-  assert.match(llamadas.privadas[0], /dejarnos tu número de celular y un asesor te contacta \(es opcional\)\.$/)
+  // Justo antes de la pregunta final, que es lo último que lee (informe 2026-12-11).
+  assert.match(llamadas.privadas[0], /dejarnos tu número de celular y un asesor te contacta \(es opcional\)\.\n\n¿[^\n]*\?[^\n]*$/)
 
   const queja = montar({ caption: 'Sofá', respuestaIA: { tipo: 'queja', respuesta_publica: 'Te escribimos 📩', saludo_privado: 'Lamentamos lo ocurrido, ya revisamos tu caso.' } })
   await queja.a.manejar(comentario('no me han entregado mi pedido'))
@@ -673,4 +676,145 @@ test('sin ficha del producto (no está en el inventario cargado) se sigue con el
   })
   await a.manejar(comentario('precio'))
   assert.match(llamadas.privadas[0], /catálogo de relojes/)
+})
+
+// ── Informe 2026-12-11: el privado responde lo que preguntó y lo deja decidiendo ────────
+
+// Caso real del 2026-12-11 (reel con texto de categoría): "¿En qué podemos ayudarte hoy?",
+// el catálogo, "cuéntanos qué te gusta", el celular y el horario de último. Ahora: precio
+// "desde" del inventario, una sola pregunta y de última.
+test('categoría sin producto: precio "desde" del inventario, una sola pregunta y al final', async () => {
+  const pedidas = []
+  const { a, llamadas } = montar({
+    caption: 'Nuestros comedores 🤎',
+    respuestaIA: { tipo: 'consulta', respuesta_publica: '¡Ya te escribimos al interno! 📩', saludo_privado: '¡Hola! Te damos la bienvenida a DeCasa. ¿En qué podemos ayudarte hoy?' },
+    extra: { resumenCategoria: (clave) => { pedidas.push(clave); return { desde: 1480000, enExistencia: 3 } } },
+  })
+  await a.manejar(comentario('Prexio'))
+  const dm = llamadas.privadas[0]
+  assert.deepEqual(pedidas, ['bases_comedores'])
+  assert.match(dm, /En comedores tenemos opciones desde \$1\.480\.000 y 3 modelos en existencia para entrega inmediata\./)
+  assert.match(dm, /https:\/\/x\.co\/c\/comedores/)
+  assert.doesNotMatch(dm, /En qué podemos ayudarte/)
+  assert.equal((dm.match(/¿/g) ?? []).length, 1, 'una sola pregunta')
+  assert.match(dm, /\n\n¿[^\n]*\?[^\n]*$/, 'la pregunta es lo último')
+})
+
+test('sin inventario de la categoría no se inventa un precio', async () => {
+  const { a, llamadas } = montar({ caption: 'Nuestros comedores 🤎', respuestaIA: CONSULTA, extra: { resumenCategoria: () => null } })
+  await a.manejar(comentario('precio'))
+  assert.doesNotMatch(llamadas.privadas[0], /desde \$/)
+})
+
+// Desde el 2026-12-11 Elena contesta el interno: decir "te respondemos a las 8" es falso.
+test('fuera de horario, si Elena contesta el interno, no promete "te respondemos a las 8"', async () => {
+  const { a, llamadas } = montar({
+    caption: 'Sofá Roma', respuestaIA: CONSULTA,
+    extra: { proximaAtencion: () => 'mañana lunes a partir de las 8am', elenaContestaElInterno: () => true },
+  })
+  await a.manejar(comentario('precio?'))
+  const dm = llamadas.privadas[0]
+  assert.doesNotMatch(dm, /fuera de horario, pero/)
+  assert.match(dm, /te respondemos por aquí mismo/)
+  assert.match(dm, /te lo confirmamos mañana lunes a partir de las 8am\./)
+  assert.match(dm, /\n\n¿[^\n]*\?[^\n]*$/, 'la pregunta sigue siendo lo último')
+})
+
+test('producto conocido: la pregunta final sale de la ficha (lo que de verdad hay)', async () => {
+  const { a, llamadas } = montar({
+    caption: 'Cama Miami',
+    publicacion: { categoria: 'camas', producto: 'CAMA MIAMI', fuente: 'texto de la publicación' },
+    respuestaIA: CONSULTA,
+    extra: { fichaProducto: () => ({ nombre: 'Cama Miami', texto: '✨ *Cama Miami*\n💰 Desde $2.480.000 hasta $2.980.000.', url: null, pregunta: '¿Qué medida te sirve? Así te digo el precio exacto 😊' }) },
+  })
+  await a.manejar(comentario('precio'))
+  const dm = llamadas.privadas[0]
+  assert.match(dm, /¿Qué medida te sirve\? Así te digo el precio exacto 😊$/)
+  assert.doesNotMatch(dm, /colores disponibles/)
+})
+
+test('la ficha real: material, opciones y pregunta según lo que hay en la base', () => {
+  agente.setInventarioParaPruebas([
+    { nombre: 'SOFA CAMA TORELLO DOS PUESTOS', subcategoria: 'sofas_camas', precio: 3140000, medidas: '1.80 x 0.90', material: 'Tapizado (Tela Antifluido), Patas Flor Morado Natural', existencias: 1, variantes: [] },
+    { nombre: 'CAMA MIAMI', subcategoria: 'camas', precio: 2880000, medidas: '1.60 / 1.90', material: 'Flor Morado', variantes: [
+      { etiqueta: '1.90', precio: 2480000, tipo: 'Cama Miami medidas', afectaPrecio: true },
+      { etiqueta: '1.60', precio: 2980000, tipo: 'Cama Miami medidas', afectaPrecio: true },
+    ] },
+    { nombre: 'Silla comedor Selene', subcategoria: 'sillas_comedor', precio: 780000, medidas: '45x50', material: 'Madera', variantes: [
+      { etiqueta: 'Natural', precio: 780000, tipo: 'Colores selene', afectaPrecio: true },
+      { etiqueta: 'cafe', precio: 780000, tipo: 'Colores selene', afectaPrecio: true },
+    ] },
+  ])
+  const torello = agente.fichaParaComentario('SOFA CAMA TORELLO DOS PUESTOS')
+  assert.ok(torello.texto.includes('📏 Medidas: 1.80 x 0.90 · Tapizado (Tela Antifluido), Patas Flor Morado Natural'))
+  assert.match(torello.pregunta, /más fotos/)
+  assert.doesNotMatch(torello.texto + torello.pregunta, /colores disponibles/)
+
+  const miami = agente.fichaParaComentario('CAMA MIAMI')
+  assert.equal(miami.pregunta, '¿Qué medida te sirve? Así te digo el precio exacto 😊')
+
+  const selene = agente.fichaParaComentario('Silla comedor Selene')
+  assert.match(selene.texto, /🎨 Opciones: Natural, cafe/)
+  assert.match(selene.pregunta, /Cuál de las opciones te gusta más/)
+
+  // El precio "desde" de una categoría, con las reglas de variantes, y cuántos hay en existencia.
+  assert.deepEqual(agente.resumenCategoriaComentario('camas'), { desde: 2480000, enExistencia: 0 })
+  assert.deepEqual(agente.resumenCategoriaComentario('sofas_camas'), { desde: 3140000, enExistencia: 1 })
+  assert.equal(agente.resumenCategoriaComentario('relojes'), null)
+  agente.setInventarioParaPruebas([])
+})
+
+// Caso real del 2026-12-11: "Prexio". Si la IA no responde, las reglas de respaldo tienen
+// que reconocer igual la pregunta por el precio, con las faltas de ortografía de verdad.
+test('reglas de respaldo: "Prexio", "presio" y "balor" son consultas', () => {
+  for (const t of ['Prexio', 'presio?', 'qué balor tiene', 'Precio']) {
+    assert.equal(agente.clasificarComentario(t), 'consulta', t)
+  }
+  assert.equal(agente.clasificarComentario('qué lindo 😍'), null)
+})
+
+// Informe 2026-12-11: en Instagram la foto llegaba antes que el texto ("mira la foto 👇").
+// Ahora enviar_foto la deja en cola y sale después del texto del turno.
+test('enviar_foto no manda la foto en el acto: queda en cola para después del texto', async () => {
+  const ig = require('../instagram')
+  const db = require('../db')
+  const orig = { img: ig.sendImageMessage, ult: db.setUltimoProducto, reg: db.registrarMensajeEnviado }
+  const enviadas = []
+  ig.sendImageMessage = async (_p, url) => { enviadas.push(url); return 'mid-1' }
+  db.setUltimoProducto = async () => {}
+  db.registrarMensajeEnviado = () => {}
+  agente.setInventarioParaPruebas([{ nombre: 'CAMA BALI', subcategoria: 'camas', precio: 2880000, imagen: 'https://res.cloudinary.com/bali.jpg', imagen2: 'https://res.cloudinary.com/bali2.jpg', variantes: [] }])
+  try {
+    const r = await agente.ejecutarTool('PSID-FOTO', 'enviar_foto', { nombre_producto: 'Cama Bali' }, {})
+    assert.match(String(r), /Foto de CAMA BALI enviada/)
+    assert.deepEqual(enviadas, [], 'todavía no sale')
+    assert.equal(await agente.enviarFotosPendientes('PSID-FOTO'), 2)
+    assert.deepEqual(enviadas, ['https://res.cloudinary.com/bali.jpg', 'https://res.cloudinary.com/bali2.jpg'])
+    assert.equal(agente.fotosPendientes.has('PSID-FOTO'), false)
+  } finally {
+    Object.assign(ig, { sendImageMessage: orig.img })
+    Object.assign(db, { setUltimoProducto: orig.ult, registrarMensajeEnviado: orig.reg })
+    agente.setInventarioParaPruebas([])
+  }
+})
+
+// Informe 2026-12-11: después de la última respuesta de Elena, la tarjeta del equipo dice qué
+// vio (precio del código) y en qué pregunta quedó, para que el asesor no empiece de cero.
+test('tarjeta tras la última respuesta de Elena: lo que vio y la pregunta pendiente', () => {
+  const historial = [
+    { role: 'user', content: '[Comentó en la publicación "Cama Miami"] precio' },
+    { role: 'assistant', content: '¡Hola! …¿Qué medida te sirve?' },
+    { role: 'user', content: 'la de 1.60 cuánto?' },
+    { role: 'assistant', content: 'La de 1.60 está en $2.980.000 😊 ¿Te la separamos o prefieres que te confirmemos la entrega?' },
+  ]
+  const quedoEn = agente.preguntaPendiente(historial)
+  assert.equal(quedoEn, '¿Te la separamos o prefieres que te confirmemos la entrega?')
+  const r = agente.resumenParaElEquipo(historial, 'la de 1.60 cuánto?', { productos: ['CAMA MIAMI (desde $2.480.000)'], quedoEn })
+  assert.match(r, /^Respondió por DM/, 'el comienzo que reconoce RedesView no cambia')
+  assert.match(r, /Vio: CAMA MIAMI \(desde \$2\.480\.000\)/)
+  assert.match(r, /Quedó en: "¿Te la separamos/)
+
+  // Si lo último lo dijo el cliente o un asesor, no hay pregunta pendiente de Elena.
+  assert.equal(agente.preguntaPendiente(historial.slice(0, 3)), null)
+  assert.equal(agente.preguntaPendiente([...historial.slice(0, 3), { role: 'assistant', content: '[Asesor] ¿Te llamo?' }]), null)
 })

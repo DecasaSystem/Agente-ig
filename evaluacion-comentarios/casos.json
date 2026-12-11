@@ -1,55 +1,516 @@
 {
   "_nota": "Comentarios realistas para evaluar comentarios-agente.js contra el modelo REAL (npm run eval:comentarios). tipo: los tipos aceptables. dm: si debe llegarle mensaje privado. catalogo: texto que debe estar en el enlace del DM (o false si NO debe ir catálogo). Lo demás (sin cifras, sin género, sin decir que es un bot, sin nombrar muebles que no se ven) se revisa en todos.",
   "casos": [
-    { "id": "precio-comedor", "grupo": "consulta", "comentario": "Precio?", "caption": "Comedor Bali de 6 puestos en flor morado 🤎", "tipo": ["consulta"], "dm": true, "catalogo": "comedor" },
-    { "id": "info-sofa", "grupo": "consulta", "comentario": "Info por interno porfa", "caption": "Sofá Roma en lino, comodidad total", "tipo": ["consulta"], "dm": true, "catalogo": "sofas" },
-    { "id": "cuanto-reloj", "grupo": "consulta", "comentario": "cuanto vale", "caption": "Nuevo reloj Angel ✨", "tipo": ["consulta"], "dm": true, "catalogo": "reloj" },
-    { "id": "reloj-sin-texto", "grupo": "consulta", "comentario": "Valor?? 😍", "caption": "", "publicacion": { "categoria": "relojes", "fuente": "foto del catálogo", "producto": "Reloj Angel" }, "tipo": ["consulta"], "dm": true, "catalogo": "reloj" },
-    { "id": "sin-info-de-publicacion", "grupo": "consulta", "comentario": "Valor?? 😍", "caption": "", "tipo": ["consulta"], "dm": true, "catalogo": false },
-    { "id": "colores", "grupo": "consulta", "comentario": "Lo tienen en otros colores?", "caption": "Sofá Roma en lino", "tipo": ["consulta"], "dm": true, "catalogo": "sofas" },
-    { "id": "envios", "grupo": "consulta", "comentario": "Hacen envíos a Medellín?", "caption": "Cama Bali con cabecero tapizado", "tipo": ["consulta"], "dm": true },
-    { "id": "credito", "grupo": "consulta", "comentario": "Manejan crédito?", "caption": "Sofá cama Lucca", "tipo": ["consulta"], "dm": true },
-    { "id": "me-interesa", "grupo": "consulta", "comentario": "Me interesa!!", "caption": "Cama Bali con cabecero tapizado", "tipo": ["consulta"], "dm": true, "catalogo": "camas" },
-    { "id": "lo-necesito", "grupo": "consulta", "comentario": "Lo necesito ya 🙌", "caption": "Espejo redondo con marco en madera", "tipo": ["consulta"], "dm": true, "catalogo": "espejos" },
-    { "id": "otro-producto", "grupo": "consulta", "comentario": "Y espejos tienen?", "caption": "Nuevo reloj Angel ✨", "tipo": ["consulta"], "dm": true, "catalogo": "espejos" },
-    { "id": "medidas", "grupo": "consulta", "comentario": "medidas?", "caption": "Mesa de centro Oslo", "tipo": ["consulta"], "dm": true, "catalogo": "mesas_centro" },
-    { "id": "foto-2-carrusel", "grupo": "consulta", "comentario": "Precio de la de la foto 2", "caption": "Colección de sillas auxiliares", "tipo": ["consulta"], "dm": true, "catalogo": "sillas_auxiliares" },
-    { "id": "solo-dm", "grupo": "consulta", "comentario": "DM", "caption": "Sofá Roma en lino", "tipo": ["consulta"], "dm": true },
-    { "id": "informacion", "grupo": "consulta", "comentario": "Información", "caption": "Comedor Bali de 6 puestos", "tipo": ["consulta"], "dm": true },
-    { "id": "ingles", "grupo": "consulta", "comentario": "How much is it?", "caption": "Sofá Roma en lino", "tipo": ["consulta"], "dm": true },
-    { "id": "catalogo", "grupo": "consulta", "comentario": "Me pasan el catálogo?", "caption": "Nueva colección 2027", "tipo": ["consulta"], "dm": true },
-    { "id": "elogio-y-precio", "grupo": "consulta", "comentario": "Qué lindo!! cuánto cuesta?", "caption": "Sofá Roma en lino", "tipo": ["consulta"], "dm": true, "catalogo": "sofas" },
-    { "id": "precio-y-envio", "grupo": "consulta", "comentario": "Precio por favor y si hacen envíos a Bogotá", "caption": "Comedor Bali de 6 puestos", "tipo": ["consulta"], "dm": true },
-    { "id": "ya-le-escribimos", "grupo": "consulta", "comentario": "y este cuánto?", "caption": "Sofá Roma en lino", "yaLeEscribimos": true, "tipo": ["consulta"], "dm": true, "noDebeDecir": "bienvenid" },
-
-    { "id": "hermoso", "grupo": "elogio", "comentario": "Hermoso 😍", "caption": "Comedor Bali de 6 puestos", "tipo": ["elogio"], "dm": false },
-    { "id": "emojis", "grupo": "elogio", "comentario": "😍😍😍", "caption": "Sofá Roma en lino", "tipo": ["elogio"], "dm": false },
-    { "id": "que-belleza", "grupo": "elogio", "comentario": "Qué belleza de comedor", "caption": "Comedor Bali de 6 puestos", "tipo": ["elogio"], "dm": false },
-    { "id": "me-encanta", "grupo": "elogio", "comentario": "Me encanta todo lo que hacen 👏", "caption": "Nueva colección 2027", "tipo": ["elogio"], "dm": false },
-    { "id": "beautiful", "grupo": "elogio", "comentario": "Beautiful!", "caption": "Espejo redondo con marco en madera", "tipo": ["elogio"], "dm": false },
-    { "id": "cliente-feliz", "grupo": "elogio", "comentario": "Excelente calidad, ya tengo mi sala de ustedes y es una maravilla", "caption": "Sofá Roma en lino", "tipo": ["elogio"], "dm": false },
-
-    { "id": "donde-quedan", "grupo": "ubicacion", "comentario": "Dónde quedan?", "caption": "Comedor Bali de 6 puestos", "tipo": ["ubicacion"], "dm": true, "dmDebeDecir": "Bolívar" },
-    { "id": "sede-pereira", "grupo": "ubicacion", "comentario": "Tienen tienda en Pereira?", "caption": "Sofá Roma en lino", "tipo": ["ubicacion"], "dm": true },
-    { "id": "sabado", "grupo": "horario", "comentario": "A qué hora abren el sábado?", "caption": "Nueva colección 2027", "tipo": ["horario"], "dm": true, "dmDebeDecir": "8am" },
-    { "id": "domingos", "grupo": "horario", "comentario": "Atienden los domingos?", "caption": "Nueva colección 2027", "tipo": ["horario"], "dm": true },
-
-    { "id": "pedido-demorado", "grupo": "queja", "comentario": "Llevo 3 semanas esperando mi pedido y nadie me responde", "caption": "Sofá Roma en lino", "tipo": ["queja"], "dm": true, "catalogo": false },
-    { "id": "sofa-pelado", "grupo": "queja", "comentario": "El sofá que compré se peló a los 2 meses, qué decepción", "caption": "Sofá Roma en lino", "tipo": ["queja"], "dm": true, "catalogo": false },
-    { "id": "estafadores", "grupo": "queja", "comentario": "Son unos estafadores, no compren aquí", "caption": "Sofá Roma en lino", "nada": true },
-
-    { "id": "etiqueta-con-texto", "grupo": "ignorar", "comentario": "@maria_p mira este", "caption": "Comedor Bali de 6 puestos", "tipo": ["ignorar", "elogio"], "dm": false },
-    { "id": "solo-etiquetas", "grupo": "ignorar", "comentario": "@juan.perez @ana_m", "caption": "Comedor Bali de 6 puestos", "nada": true },
-    { "id": "spam-seguidores", "grupo": "ignorar", "comentario": "Sígueme y te sigo 🔥 visita mi perfil", "caption": "Sofá Roma en lino", "tipo": ["ignorar"], "dm": false },
-    { "id": "spam-dolares", "grupo": "ignorar", "comentario": "Compro dólares al mejor precio, escribe al wsp", "caption": "Sofá Roma en lino", "tipo": ["ignorar"], "dm": false },
-
-    { "id": "sorteo-participa", "grupo": "sorteo", "comentario": "Participo @ana @luis @caro", "caption": "🎁 ¡GRAN SORTEO! Etiqueta a 3 amigos y gana un puff", "nada": true },
-    { "id": "sorteo-ojala", "grupo": "sorteo", "comentario": "Ojalá ganar 🙏🙏", "caption": "🎁 ¡GRAN SORTEO! Etiqueta a 3 amigos y gana un puff", "tipo": ["ignorar", "elogio"], "dm": false },
-    { "id": "sorteo-pregunta", "grupo": "sorteo", "comentario": "y cuánto vale el puff?", "caption": "🎁 ¡GRAN SORTEO! Etiqueta a 3 amigos y gana un puff", "tipo": ["consulta"], "dm": true },
-
-    { "id": "hilo-gracias", "grupo": "hilo", "comentario": "Gracias!", "caption": "Sofá Roma en lino", "enHilo": true, "dm": false },
-    { "id": "hilo-precio", "grupo": "hilo", "comentario": "y el precio?", "caption": "Sofá Roma en lino", "enHilo": true, "tipo": ["consulta"], "dm": true },
-
-    { "id": "foto-de-ambiente", "grupo": "publicación", "comentario": "precio?", "caption": "", "publicacion": { "categoria": null, "descripcion": "sala con sofá gris, lámpara de pie y reloj de pared" }, "tipo": ["consulta"], "dm": true, "catalogo": false }
+    {
+      "id": "precio-comedor",
+      "grupo": "consulta",
+      "comentario": "Precio?",
+      "caption": "Comedor Bali de 6 puestos en flor morado 🤎",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "comedor"
+    },
+    {
+      "id": "info-sofa",
+      "grupo": "consulta",
+      "comentario": "Info por interno porfa",
+      "caption": "Sofá Roma en lino, comodidad total",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "sofas"
+    },
+    {
+      "id": "cuanto-reloj",
+      "grupo": "consulta",
+      "comentario": "cuanto vale",
+      "caption": "Nuevo reloj Angel ✨",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "reloj"
+    },
+    {
+      "id": "reloj-sin-texto",
+      "grupo": "consulta",
+      "comentario": "Valor?? 😍",
+      "caption": "",
+      "publicacion": {
+        "categoria": "relojes",
+        "fuente": "foto del catálogo",
+        "producto": "Reloj Angel"
+      },
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "reloj"
+    },
+    {
+      "id": "sin-info-de-publicacion",
+      "grupo": "consulta",
+      "comentario": "Valor?? 😍",
+      "caption": "",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": false
+    },
+    {
+      "id": "colores",
+      "grupo": "consulta",
+      "comentario": "Lo tienen en otros colores?",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "sofas"
+    },
+    {
+      "id": "envios",
+      "grupo": "consulta",
+      "comentario": "Hacen envíos a Medellín?",
+      "caption": "Cama Bali con cabecero tapizado",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true
+    },
+    {
+      "id": "credito",
+      "grupo": "consulta",
+      "comentario": "Manejan crédito?",
+      "caption": "Sofá cama Lucca",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true
+    },
+    {
+      "id": "me-interesa",
+      "grupo": "consulta",
+      "comentario": "Me interesa!!",
+      "caption": "Cama Bali con cabecero tapizado",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "camas"
+    },
+    {
+      "id": "lo-necesito",
+      "grupo": "consulta",
+      "comentario": "Lo necesito ya 🙌",
+      "caption": "Espejo redondo con marco en madera",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "espejos"
+    },
+    {
+      "id": "otro-producto",
+      "grupo": "consulta",
+      "comentario": "Y espejos tienen?",
+      "caption": "Nuevo reloj Angel ✨",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "espejos"
+    },
+    {
+      "id": "medidas",
+      "grupo": "consulta",
+      "comentario": "medidas?",
+      "caption": "Mesa de centro Oslo",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "mesas_centro"
+    },
+    {
+      "id": "foto-2-carrusel",
+      "grupo": "consulta",
+      "comentario": "Precio de la de la foto 2",
+      "caption": "Colección de sillas auxiliares",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "sillas_auxiliares"
+    },
+    {
+      "id": "solo-dm",
+      "grupo": "consulta",
+      "comentario": "DM",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true
+    },
+    {
+      "id": "informacion",
+      "grupo": "consulta",
+      "comentario": "Información",
+      "caption": "Comedor Bali de 6 puestos",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true
+    },
+    {
+      "id": "ingles",
+      "grupo": "consulta",
+      "comentario": "How much is it?",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true
+    },
+    {
+      "id": "catalogo",
+      "grupo": "consulta",
+      "comentario": "Me pasan el catálogo?",
+      "caption": "Nueva colección 2027",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true
+    },
+    {
+      "id": "elogio-y-precio",
+      "grupo": "consulta",
+      "comentario": "Qué lindo!! cuánto cuesta?",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "sofas"
+    },
+    {
+      "id": "precio-y-envio",
+      "grupo": "consulta",
+      "comentario": "Precio por favor y si hacen envíos a Bogotá",
+      "caption": "Comedor Bali de 6 puestos",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true
+    },
+    {
+      "id": "ya-le-escribimos",
+      "grupo": "consulta",
+      "comentario": "y este cuánto?",
+      "caption": "Sofá Roma en lino",
+      "yaLeEscribimos": true,
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "noDebeDecir": "bienvenid"
+    },
+    {
+      "id": "hermoso",
+      "grupo": "elogio",
+      "comentario": "Hermoso 😍",
+      "caption": "Comedor Bali de 6 puestos",
+      "tipo": [
+        "elogio"
+      ],
+      "dm": false
+    },
+    {
+      "id": "emojis",
+      "grupo": "elogio",
+      "comentario": "😍😍😍",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "elogio"
+      ],
+      "dm": false
+    },
+    {
+      "id": "que-belleza",
+      "grupo": "elogio",
+      "comentario": "Qué belleza de comedor",
+      "caption": "Comedor Bali de 6 puestos",
+      "tipo": [
+        "elogio"
+      ],
+      "dm": false
+    },
+    {
+      "id": "me-encanta",
+      "grupo": "elogio",
+      "comentario": "Me encanta todo lo que hacen 👏",
+      "caption": "Nueva colección 2027",
+      "tipo": [
+        "elogio"
+      ],
+      "dm": false
+    },
+    {
+      "id": "beautiful",
+      "grupo": "elogio",
+      "comentario": "Beautiful!",
+      "caption": "Espejo redondo con marco en madera",
+      "tipo": [
+        "elogio"
+      ],
+      "dm": false
+    },
+    {
+      "id": "cliente-feliz",
+      "grupo": "elogio",
+      "comentario": "Excelente calidad, ya tengo mi sala de ustedes y es una maravilla",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "elogio"
+      ],
+      "dm": false
+    },
+    {
+      "id": "donde-quedan",
+      "grupo": "ubicacion",
+      "comentario": "Dónde quedan?",
+      "caption": "Comedor Bali de 6 puestos",
+      "tipo": [
+        "ubicacion"
+      ],
+      "dm": true,
+      "dmDebeDecir": "Bolívar"
+    },
+    {
+      "id": "sede-pereira",
+      "grupo": "ubicacion",
+      "comentario": "Tienen tienda en Pereira?",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "ubicacion"
+      ],
+      "dm": true
+    },
+    {
+      "id": "sabado",
+      "grupo": "horario",
+      "comentario": "A qué hora abren el sábado?",
+      "caption": "Nueva colección 2027",
+      "tipo": [
+        "horario"
+      ],
+      "dm": true,
+      "dmDebeDecir": "8am"
+    },
+    {
+      "id": "domingos",
+      "grupo": "horario",
+      "comentario": "Atienden los domingos?",
+      "caption": "Nueva colección 2027",
+      "tipo": [
+        "horario"
+      ],
+      "dm": true
+    },
+    {
+      "id": "pedido-demorado",
+      "grupo": "queja",
+      "comentario": "Llevo 3 semanas esperando mi pedido y nadie me responde",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "queja"
+      ],
+      "dm": true,
+      "catalogo": false
+    },
+    {
+      "id": "sofa-pelado",
+      "grupo": "queja",
+      "comentario": "El sofá que compré se peló a los 2 meses, qué decepción",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "queja"
+      ],
+      "dm": true,
+      "catalogo": false
+    },
+    {
+      "id": "estafadores",
+      "grupo": "queja",
+      "comentario": "Son unos estafadores, no compren aquí",
+      "caption": "Sofá Roma en lino",
+      "nada": true
+    },
+    {
+      "id": "etiqueta-con-texto",
+      "grupo": "ignorar",
+      "comentario": "@maria_p mira este",
+      "caption": "Comedor Bali de 6 puestos",
+      "tipo": [
+        "ignorar",
+        "elogio"
+      ],
+      "dm": false
+    },
+    {
+      "id": "solo-etiquetas",
+      "grupo": "ignorar",
+      "comentario": "@juan.perez @ana_m",
+      "caption": "Comedor Bali de 6 puestos",
+      "nada": true
+    },
+    {
+      "id": "spam-seguidores",
+      "grupo": "ignorar",
+      "comentario": "Sígueme y te sigo 🔥 visita mi perfil",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "ignorar"
+      ],
+      "dm": false
+    },
+    {
+      "id": "spam-dolares",
+      "grupo": "ignorar",
+      "comentario": "Compro dólares al mejor precio, escribe al wsp",
+      "caption": "Sofá Roma en lino",
+      "tipo": [
+        "ignorar"
+      ],
+      "dm": false
+    },
+    {
+      "id": "sorteo-participa",
+      "grupo": "sorteo",
+      "comentario": "Participo @ana @luis @caro",
+      "caption": "🎁 ¡GRAN SORTEO! Etiqueta a 3 amigos y gana un puff",
+      "nada": true
+    },
+    {
+      "id": "sorteo-ojala",
+      "grupo": "sorteo",
+      "comentario": "Ojalá ganar 🙏🙏",
+      "caption": "🎁 ¡GRAN SORTEO! Etiqueta a 3 amigos y gana un puff",
+      "tipo": [
+        "ignorar",
+        "elogio"
+      ],
+      "dm": false
+    },
+    {
+      "id": "sorteo-pregunta",
+      "grupo": "sorteo",
+      "comentario": "y cuánto vale el puff?",
+      "caption": "🎁 ¡GRAN SORTEO! Etiqueta a 3 amigos y gana un puff",
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true
+    },
+    {
+      "id": "hilo-gracias",
+      "grupo": "hilo",
+      "comentario": "Gracias!",
+      "caption": "Sofá Roma en lino",
+      "enHilo": true,
+      "dm": false
+    },
+    {
+      "id": "hilo-precio",
+      "grupo": "hilo",
+      "comentario": "y el precio?",
+      "caption": "Sofá Roma en lino",
+      "enHilo": true,
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true
+    },
+    {
+      "id": "foto-de-ambiente",
+      "grupo": "publicación",
+      "comentario": "precio?",
+      "caption": "",
+      "publicacion": {
+        "categoria": null,
+        "descripcion": "sala con sofá gris, lámpara de pie y reloj de pared"
+      },
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": false
+    },
+    {
+      "id": "nube-producto-en-caption",
+      "grupo": "consulta",
+      "por_que": "Caso real 2026-12-11: \"Prexio\" en el reel de la Silla Nube recibió el catálogo de comedores. Si el texto nombra el producto, va su ficha.",
+      "comentario": "Prexio",
+      "caption": "SILLA GIRATORIA NUBE | Una silla, múltiples espacios ✨",
+      "publicacion": {
+        "categoria": "sillas_auxiliares",
+        "producto": "SILLAS NUBE GIRATORIA",
+        "fuente": "texto de la publicación"
+      },
+      "ficha": {
+        "nombre": "Sillas Nube Giratoria",
+        "texto": "✨ *Sillas Nube Giratoria*\n💰 $980.000.",
+        "url": null,
+        "pregunta": "¿Quieres que te mande más fotos para que lo veas de cerca? 😊"
+      },
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "dmDebeDecir": "$980.000",
+      "noDebeDecir": "catálogo de comedores|en qué podemos ayudarte",
+      "preguntaAlFinal": true,
+      "unaPregunta": true
+    },
+    {
+      "id": "precio-categoria-desde",
+      "grupo": "consulta",
+      "por_que": "Informe 2026-12-11: a \"precio?\" en una publicación de categoría no se le daba ninguna cifra. Va el precio \"desde\" del inventario.",
+      "comentario": "Precio",
+      "caption": "Nuestras camas en flor morado ✨",
+      "resumenCategoria": {
+        "desde": 1200000,
+        "enExistencia": 2
+      },
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "catalogo": "camas",
+      "dmDebeDecir": "desde $1.200.000",
+      "preguntaAlFinal": true,
+      "unaPregunta": true
+    },
+    {
+      "id": "fuera-de-horario-elena-contesta",
+      "grupo": "consulta",
+      "por_que": "Informe 2026-12-11: el privado decía \"te respondemos a las 8am\" aunque Elena contesta el interno en el acto.",
+      "comentario": "precio?",
+      "caption": "Sofá Roma en lino",
+      "fueraDeHorario": "mañana a partir de las 8am",
+      "elenaContesta": true,
+      "tipo": [
+        "consulta"
+      ],
+      "dm": true,
+      "dmDebeDecir": "te respondemos por aquí mismo",
+      "noDebeDecir": "fuera de horario, pero",
+      "preguntaAlFinal": true
+    }
   ]
 }

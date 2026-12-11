@@ -102,3 +102,25 @@ test('una ráfaga de mensajes es una sola lectura, y hay tope por día', async (
   await lector.leer('P5'); await lector.leer('P5')
   assert.equal(lecturas, 2, 'la tercera del día ya no llama al modelo')
 })
+
+// Caso real del 2026-12-11: el cliente preguntó por un sofá cama, el asesor le dio el precio
+// ($3.140.000) y la ficha quedó con ese precio como "presupuesto". El cliente nunca lo dijo.
+test('el precio que dio el asesor no es el presupuesto del cliente', async () => {
+  const historial = [
+    { role: 'user', content: '[Comentó en la publicación "Sofá cama Torello"] precio' },
+    { role: 'assistant', content: '[Asesor] Hola! El sofá cama Torello tiene un valor de $3.140.000' },
+    { role: 'user', content: 'ok y lo tienen en gris?' },
+  ]
+  const { lector } = montar(historial, { ...VACIO, presupuesto: 3140000, espacio: 'sala pequeña', preferencias: ['color beige', 'gris'] })
+  const cambios = await lector.leer('P5')
+  assert.equal(cambios.presupuesto, undefined)
+  assert.equal(cambios.espacio, undefined, 'nunca habló de su sala')
+  assert.deepEqual(cambios.preferencias, ['gris'])
+})
+
+test('el presupuesto sí se guarda cuando lo dice el cliente, como lo diga', async () => {
+  for (const [frase, cifra] of [['tengo como 2,5 palos', 2500000], ['mi presupuesto es 1.800.000', 1800000], ['hasta 900 mil', 900000]]) {
+    const { lector } = montar([{ role: 'user', content: frase }], { ...VACIO, presupuesto: cifra })
+    assert.equal((await lector.leer('P6')).presupuesto, cifra, frase)
+  }
+})

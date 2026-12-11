@@ -126,7 +126,35 @@ function evaluarResultado(caso, turnos) {
     }
   }
 
+  // Lo que delata a un bot (informe del 2026-12-11): formato que el canal no muestra,
+  // tres preguntas en un mensaje, el mismo cierre dos veces seguidas.
+  if (esperado.sin_markdown) {
+    turnos.forEach((t, i) => {
+      if (/\*\*|__|\[[^\]]+\]\(https?:|^#{1,6}\s/m.test(t.respuesta ?? '')) fallos.push(`el turno ${i + 1} trae markdown (**, [texto](enlace) o #)`);
+    });
+  }
+  if (esperado.max_preguntas_por_turno) {
+    turnos.forEach((t, i) => {
+      const n = preguntasDe(t.respuesta).length;
+      if (n > esperado.max_preguntas_por_turno) fallos.push(`el turno ${i + 1} hace ${n} preguntas (máximo ${esperado.max_preguntas_por_turno})`);
+    });
+  }
+  if (esperado.cierres_distintos) {
+    const cierres = turnos.map(t => normalizarCierre(preguntasDe(t.respuesta).pop()));
+    for (let i = 1; i < cierres.length; i++) {
+      if (cierres[i] && cierres[i] === cierres[i - 1]) fallos.push(`los turnos ${i} y ${i + 1} terminan con la misma pregunta`);
+    }
+  }
+
   return fallos;
+}
+
+// Las preguntas de un mensaje, en orden ("¿…?" o la frase que termina en "?").
+function preguntasDe(texto) {
+  return String(texto ?? '').match(/¿[^¿?]*\?|[^.!¡¿?\n]+\?/g) ?? [];
+}
+function normalizarCierre(p) {
+  return p ? String(p).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim() : null;
 }
 
 // Corre todos los casos y devuelve el informe. `alAvanzar` permite ir imprimiendo.

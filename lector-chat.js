@@ -31,6 +31,25 @@ const MENSAJES = 16
 const normalizar = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 const soloDigitos = (s) => String(s ?? '').replace(/\D/g, '')
 
+// Las cifras de plata que escribió el cliente: "3.140.000", "3140000", "3 millones",
+// "2,5 palos", "800 mil", "800k". Con eso se comprueba que un presupuesto lo dijo él y no
+// es el precio que le dio el asesor (caso real del 2026-12-11: la ficha guardó como
+// presupuesto los $3.140.000 del sofá cama que preguntó).
+function cifrasDeDinero(texto) {
+  const t = normalizar(texto)
+  const cifras = []
+  const num = (x) => Number(String(x).replace(',', '.'))
+  for (const m of t.matchAll(/(\d+(?:[.,]\d+)?)\s*(millones|millon|mill|palos?|m)\b/g)) cifras.push(num(m[1]) * 1e6)
+  for (const m of t.matchAll(/(\d+(?:[.,]\d+)?)\s*(mil|k)\b/g)) cifras.push(num(m[1]) * 1e3)
+  for (const m of t.matchAll(/\d{1,3}(?:[.,]\d{3})+|\d{5,}/g)) cifras.push(Number(m[0].replace(/[.,]/g, '')))
+  return cifras.filter(n => Number.isFinite(n) && n > 0)
+}
+// Que el cliente hable de lo que tiene para gastar, no solo de un precio.
+const HABLA_DE_PRESUPUESTO = /(presupuesto|tengo|cuento con|dispongo|alcanza|maximo|hasta|no mas de|menos de|gastar|invertir|pagar|me sale|por ahi|aprox)/
+
+// Palabras con contenido (4+ letras) de un dato, para ver si el cliente las escribió.
+const palabras = (s) => normalizar(s).split(/[^a-z0-9ñ]+/).filter(w => w.length >= 4)
+
 function crearLectorChat({
   openai,
   modelo = 'gpt-4o-mini',
@@ -158,11 +177,17 @@ function crearLectorChat({
     const ciudad = String(datos.ciudad ?? '').trim()
     if (ciudad && ciudad.length <= 60 && aparece(ciudad)) cambios.ciudad = ciudad
 
+    // El presupuesto se guarda solo si el cliente escribió esa cifra (±5 %) y habló de lo que
+    // puede gastar: el precio que le dio el asesor no es su presupuesto.
     const presupuesto = Number(datos.presupuesto)
-    if (presupuesto >= 50000 && presupuesto <= 200000000) cambios.presupuesto = Math.round(presupuesto)
+    const loDijo = HABLA_DE_PRESUPUESTO.test(clienteNorm) &&
+      cifrasDeDinero(delCliente).some(n => Math.abs(n - presupuesto) <= presupuesto * 0.05)
+    if (presupuesto >= 50000 && presupuesto <= 200000000 && loDijo) cambios.presupuesto = Math.round(presupuesto)
 
+    // Espacio y preferencias: al menos una palabra suya tiene que estar en lo que escribió.
+    const escribio = (s) => palabras(s).some(w => clienteNorm.includes(w))
     const espacio = String(datos.espacio ?? '').trim()
-    if (espacio && espacio.length <= 80) cambios.espacio = espacio
+    if (espacio && espacio.length <= 80 && escribio(espacio)) cambios.espacio = espacio
 
     const validas = new Set(categorias())
     const cats = [...new Set((datos.categorias ?? []).filter(c => validas.has(c)))]
@@ -171,7 +196,7 @@ function crearLectorChat({
     const productos = [...new Set((datos.productos ?? []).map(p => buscarProducto(p)?.nombre).filter(Boolean))]
     if (productos.length) cambios.productos_interes = productos
 
-    const prefs = (datos.preferencias ?? []).map(p => String(p).trim()).filter(p => p && p.length <= 60).slice(0, 5)
+    const prefs = (datos.preferencias ?? []).map(p => String(p).trim()).filter(p => p && p.length <= 60 && escribio(p)).slice(0, 5)
     if (prefs.length) cambios.preferencias = prefs
 
     const interes = String(datos.interes ?? '').trim()
