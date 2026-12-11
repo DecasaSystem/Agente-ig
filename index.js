@@ -2530,7 +2530,17 @@ async function _handleMessage(psid, texto, adjuntos, esStoryReply, storyUrl, sto
     // de imagen, se baja para la visión; si no, se le dice que no la vimos.
     const TIPOS_CONOCIDOS = ['image', 'ig_post', 'share', 'video', 'reel', 'ig_reel', 'audio']
     const otroAdj = adjuntos.find(a => !TIPOS_CONOCIDOS.includes(a.type))
-    if (otroAdj) {
+    // Caso real del 2026-12-11: "Mi número es 321… y sí quisiera más fotos", justo después
+    // del privado de la Silla de Barra Cleo. Instagram detectó el celular y lo mandó también
+    // como adjunto; el código lo tomó por "algo que no pudimos ver" y le ordenó a Elena "NO
+    // adivines de qué producto habla, pídele una captura". Elena obedeció y le preguntó qué
+    // mueble había visto. Si el cliente ESCRIBIÓ algo y el adjunto no es una imagen que se
+    // pueda ver, lo que manda es su texto y la conversación: el adjunto solo se anota.
+    const soloAcompañaElTexto = otroAdj && Boolean(mensajeAI.trim()) && !otroAdj.payload?.url
+    if (soloAcompañaElTexto) {
+      log.info('adjunto_con_texto_ignorado', { tipo: otroAdj.type })
+    }
+    if (otroAdj && !soloAcompañaElTexto) {
       log.info('adjunto_tipo_desconocido', { tipo: otroAdj.type, con_url: Boolean(otroAdj.payload?.url) })
       let vista = Boolean(imageBase64)
       if (!imageBase64 && otroAdj.payload?.url) {
@@ -2546,7 +2556,10 @@ async function _handleMessage(psid, texto, adjuntos, esStoryReply, storyUrl, sto
       puedeSerDeOtraCuenta = true
       mensajeAI = vista
         ? `[El cliente compartió una historia o publicación de Instagram que puede ser de OTRA cuenta (no la publicamos nosotros). Mira la imagen adjunta: NO digas que es un producto nuestro; busca en nuestro catálogo lo más parecido y ofréceselo ("tenemos uno muy parecido"). Si quiere uno igual al de la foto, en ${negocio.nombreEmpresa} lo fabricamos: ofrécele cotizarlo con un asesor (personalización).]\n${mensajeAI || '¿Qué valor tiene esto?'}`
-        : `[El cliente compartió algo de Instagram (una historia o publicación, posiblemente de otra cuenta) que NO pudimos ver. NO adivines de qué producto habla: pídele con amabilidad una captura o que te describa el mueble (tipo, medidas, color). Recuerda que en ${negocio.nombreEmpresa} fabricamos a la medida.]\n${mensajeAI || 'Quiero información de esto'}`
+        : mensajeAI.trim()
+          // Escribió algo: su texto y la conversación mandan (ver soloAcompañaElTexto).
+          ? `[Con este mensaje llegó un adjunto de Instagram que no pudimos ver. Si el mensaje y la conversación reciente ya dicen de qué producto habla, sigue con ese y no menciones el adjunto; solo si no se entiende de qué habla, pídele una captura.]\n${mensajeAI}`
+          : `[El cliente compartió algo de Instagram (una historia o publicación, posiblemente de otra cuenta) que NO pudimos ver. Si en la conversación reciente ya se estaba hablando de un producto, sigue con ese. Si no, NO adivines de qué producto habla: pídele con amabilidad una captura o que te describa el mueble (tipo, medidas, color). Recuerda que en ${negocio.nombreEmpresa} fabricamos a la medida.]\nQuiero información de esto`
     }
 
     // Audio recibido — transcribir con Whisper
@@ -2671,7 +2684,12 @@ async function _handleMessage(psid, texto, adjuntos, esStoryReply, storyUrl, sto
   // se identificó ningún producto por imagen. Se lo decimos al modelo para que lo
   // reconozca — típicamente el cliente muestra un modelo que quiere, muchas veces para
   // que se lo fabriquemos a la medida.
-  if (noSoportado && !imageBase64 && !mensajeAI.includes('COINCIDENCIA POR FOTO') && !mensajeAI.includes('Producto en inventario')) {
+  // Con texto del cliente, lo "no soportado" puede ser algo que Instagram le pegó al mensaje
+  // (un celular detectado, un enlace): no se le dice a Elena que mandó una foto (ver el caso
+  // de la Silla Cleo, más arriba).
+  if (noSoportado && !imageBase64 && texto?.trim()) {
+    mensajeAI = `[Con este mensaje llegó algo que Instagram no nos deja ver. Si el mensaje y la conversación reciente ya dicen de qué producto habla, sigue con ese y no lo menciones; solo si no se entiende, pídele una captura.]\n${mensajeAI}`
+  } else if (noSoportado && !imageBase64 && !mensajeAI.includes('COINCIDENCIA POR FOTO') && !mensajeAI.includes('Producto en inventario')) {
     mensajeAI = `[El cliente envió una FOTO que no pudimos recibir por Instagram (no la vemos). Probablemente muestra un mueble/modelo que le interesa. NO asumas que es uno de nuestros productos ni le muestres opciones como si fuera "lo que busca": primero pídele con amabilidad que te la reenvíe o que te describa el mueble (tipo, medidas, color). Y recuerda que en ${negocio.nombreEmpresa} fabricamos a la medida: si quiere un mueble como el de su foto, podemos hacérselo — para eso ofrécele pasarlo con un asesor (personalización).]\n${mensajeAI}`
   }
 
@@ -3175,19 +3193,29 @@ async function turnoDeElenaEnDm(psid, { maximo = RESPUESTAS_ELENA_DM } = {}) {
   const yaContesto = despues.filter(m => m.role === 'user').length
   if (yaContesto >= maximo) return null
   if (await equipoLoAtiende(psid)) return null
-  return { numero: yaContesto + 1, maximo }
+  // De qué producto del inventario es la publicación que comentó (la que nombra la línea
+  // "[Comentó en la publicación "SILLA DE BARRA CLEO" …]"): se le dice a Elena con el nombre
+  // exacto, para que "sí, más fotos" sea enviar_foto de ESE producto sin preguntarle cuál
+  // (caso real del 2026-12-11).
+  const titulo = String(historial[desde].content).match(/^\[Comentó en la publicación "(.*?)"/)?.[1] ?? null
+  let producto = null
+  try { producto = titulo ? identificarProductoPorCaption(titulo)?.nombre ?? null : null } catch { producto = null }
+  return { numero: yaContesto + 1, maximo, producto }
 }
 
 // Va como contexto del turno (no en el prompt del sistema, que no cambia entre mensajes).
-function notaTurnoComentario({ numero, maximo }) {
+function notaTurnoComentario({ numero, maximo, producto = null }) {
   const ultimo = numero >= maximo
   return [
     `Este cliente llegó por un COMENTARIO en una publicación y ya le escribimos al interno (mira el historial: ahí está qué comentó y qué le dijimos). Aquí respondes en nombre del equipo de ${negocio.nombreEmpresa}: NO te presentes con ningún nombre y NO digas que eres un bot, una IA o un asistente.`,
+    producto
+      ? `La publicación que comentó es del producto "${producto}" (así se llama en el inventario). Si pide fotos, precio, medidas o "ese", habla de ESE producto y usa tus herramientas con ese nombre (enviar_foto, buscar_productos): no le preguntes cuál mueble vio.`
+      : null,
     `Tienes como máximo ${maximo} respuestas con este cliente; esta es la ${numero}. Aprovéchalas: usa tus herramientas para dar información REAL (el producto que le interesa, su precio con el descuento si aplica, fotos; el catálogo solo si lo pide o si no sabe qué quiere). Nada inventado. Haz que se le antoje y deja claro qué está buscando. Mensajes cortos.`,
     ultimo
       ? 'Esta es tu ÚLTIMA respuesta: después lo sigue atendiendo una persona del equipo. Ciérrala dejando al cliente con una decisión concreta y fácil (por ejemplo, qué medida o color prefiere, o si quiere que le confirmemos entrega o la separemos), de forma natural: no te despidas, no digas que lo pasas con alguien y no dejes la conversación en el aire.'
       : 'Termina con una pregunta corta que lo acerque a decidir.',
-  ].join('\n')
+  ].filter(Boolean).join('\n')
 }
 
 // Modo solo comentarios: el cliente escribió por DM. Elena no contesta; se guarda lo que
