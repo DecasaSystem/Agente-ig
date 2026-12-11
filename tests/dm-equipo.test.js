@@ -36,11 +36,14 @@ beforeEach(() => {
 
 const esperar = () => new Promise(r => setTimeout(r, 20))
 
-test('el cliente responde al DM del comentario: tarjeta de asesor con lo que comentó y lo que escribió', async () => {
+// Dueño, 2026-12-11: un DM directo no crea tarjeta; la tarjeta es para lo que llega por
+// comentarios y atiende Elena (tras su última respuesta). Con Elena apagada en los DM
+// (IG_RESPUESTAS_ELENA_DM=0), la respuesta al privado de un comentario sí avisa al equipo.
+test('con Elena apagada en los DM, la respuesta al privado de un comentario crea la tarjeta', async () => {
   historial.push({ role: 'user', content: '[Comentó en la publicación "Comedor Bali"] precio?' })
   historial.push({ role: 'assistant', content: '¡Hola! Te damos la bienvenida…' })
 
-  await agente.anotarDmParaElEquipo('P1', { texto: 'el de 6 puestos en cuánto sale?' })
+  await agente.anotarDmParaElEquipo('P1', { texto: 'el de 6 puestos en cuánto sale?', elenaApagadaEnDm: true })
   await esperar()
 
   assert.equal(enviados.length, 1)
@@ -56,15 +59,17 @@ test('el cliente responde al DM del comentario: tarjeta de asesor con lo que com
   assert.equal(guardados[0].content, 'el de 6 puestos en cuánto sale?')
 })
 
-test('ráfaga de mensajes: una sola tarjeta', async () => {
+test('ráfaga de mensajes de quien comentó (Elena apagada): una sola tarjeta', async () => {
+  historial.push({ role: 'user', content: '[Comentó en la publicación "Sofá Roma"] info' })
+  historial.push({ role: 'assistant', content: '¡Hola! Te damos la bienvenida…' })
   await Promise.all([
-    agente.anotarDmParaElEquipo('P2', { texto: 'hola' }),
-    agente.anotarDmParaElEquipo('P2', { texto: 'quiero info' }),
-    agente.anotarDmParaElEquipo('P2', { texto: 'del sofá' }),
+    agente.anotarDmParaElEquipo('P2', { texto: 'hola', elenaApagadaEnDm: true }),
+    agente.anotarDmParaElEquipo('P2', { texto: 'quiero info', elenaApagadaEnDm: true }),
+    agente.anotarDmParaElEquipo('P2', { texto: 'del sofá', elenaApagadaEnDm: true }),
   ])
   await esperar()
   assert.equal(enviados.length, 1)
-  assert.equal(guardados.length, 3, 'igual se guarda todo lo que escribió')
+  assert.equal(guardados.filter(g => g.psid === 'P2').length, 3, 'igual se guarda todo lo que escribió')
 })
 
 test('si ya hay tarjeta abierta o un asesor ya le escribe desde Instagram, no se crea otra', async () => {
@@ -77,11 +82,24 @@ test('si ya hay tarjeta abierta o un asesor ya le escribe desde Instagram, no se
   assert.equal(enviados.length, 0)
 })
 
-test('DM que no viene de un comentario: tarjeta con lo que escribió', async () => {
+test('DM directo (no viene de un comentario): se guarda y se lee, pero NO crea tarjeta', async () => {
   await agente.anotarDmParaElEquipo('P5', { texto: null, adjuntos: [{ type: 'image' }] })
+  await agente.anotarDmParaElEquipo('P5b', { texto: 'hola, cuánto vale el sofá roma?' })
+  // Ni siquiera con Elena apagada: no hay comentario detrás.
+  await agente.anotarDmParaElEquipo('P5c', { texto: 'buenas', elenaApagadaEnDm: true })
   await esperar()
-  assert.equal(enviados.length, 1)
-  assert.match(enviados[0].resumen, /envió: image/)
+  assert.equal(enviados.length, 0, 'ninguna tarjeta en el sistema de ventas')
+  assert.deepEqual(transferidos, [], 'no se marca como transferido')
+  assert.equal(respuestasIA.length, 0, 'Elena no le contesta')
+  assert.match(guardados.find(g => g.psid === 'P5').content, /envió: image/)
+})
+
+test('quien comentó y ya agotó las respuestas de Elena: sus DM siguientes no crean otra tarjeta', async () => {
+  historial.push({ role: 'user', content: '[Comentó en la publicación "Comedor Bali"] precio?' })
+  historial.push({ role: 'assistant', content: '…' }, { role: 'user', content: 'a' }, { role: 'assistant', content: '…' })
+  await agente.anotarDmParaElEquipo('P5d', { texto: 'y en efectivo?' })
+  await esperar()
+  assert.equal(enviados.length, 0, 'la tarjeta ya salió tras la última respuesta de Elena')
 })
 
 // Caso real del 2026-12-10: un reel sin descripción, el privado le preguntó qué le gustó y
@@ -98,13 +116,13 @@ test('contesta "Cuadros" a la pregunta del comentario: se le manda el catálogo 
   historial.push({ role: 'user', content: '[Comentó en la publicación · https://www.instagram.com/reel/X/] precio' })
   historial.push({ role: 'assistant', content: PREGUNTA })
 
-  await agente.anotarDmParaElEquipo('P6', { texto: 'Cuadros' })
+  await agente.anotarDmParaElEquipo('P6', { texto: 'Cuadros', elenaApagadaEnDm: true })
   await esperar()
 
   assert.equal(respuestasIA.length, 1)
   assert.match(respuestasIA[0][1], /catálogo de cuadros 👇\n\S+\/catalogo\/cuadros/)
   assert.ok(guardados.some(g => g.role === 'assistant' && /catalogo\/cuadros/.test(g.content)), 'queda en el historial (el eco no se lee como asesor)')
-  assert.equal(enviados.length, 1, 'la tarjeta para el equipo sale igual')
+  assert.equal(enviados.length, 1, 'con Elena apagada, la tarjeta para el equipo sale igual')
   assert.match(enviados[0].resumen, /catalogo\/cuadros/, 'la tarjeta dice el último catálogo que se le mandó')
 
   // Ya no es lo último que le preguntamos: otro mensaje no vuelve a mandar nada.
@@ -131,13 +149,20 @@ test('no manda catálogo si no nombra una categoría, si un asesor ya le escribe
 
 // Dueño, 2026-12-10: el privado le recomienda dejar su celular. Si lo deja, va a su perfil
 // y viaja en la tarjeta (campo contacto) para Clientes → Redes.
-test('si deja su celular en el DM, queda en el perfil y sale en la tarjeta', async () => {
+test('si deja su celular en el DM, queda en el perfil (aunque sea un DM directo, sin tarjeta)', async () => {
   let perfil = null
   db.getPerfil = async () => perfil
   db.setPerfil = async (_p, nuevo) => { perfil = nuevo }
   await agente.anotarDmParaElEquipo('P10', { texto: 'claro, mi número es 300 123 4567' })
   await esperar()
   assert.equal(perfil?.telefono_contacto, '+573001234567')
+  assert.equal(enviados.length, 0, 'un DM directo no crea tarjeta')
+
+  // Si viene de un comentario y Elena está apagada, la tarjeta lleva el celular.
+  historial.push({ role: 'user', content: '[Comentó en la publicación "Comedor Bali"] precio?' })
+  historial.push({ role: 'assistant', content: '¡Hola!…' })
+  await agente.anotarDmParaElEquipo('P10b', { texto: 'mi número es 300 123 4567', elenaApagadaEnDm: true })
+  await esperar()
   assert.equal(enviados.length, 1)
   assert.equal(enviados[0].contacto?.telefono, '+573001234567')
 })

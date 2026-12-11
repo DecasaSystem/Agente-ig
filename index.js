@@ -3218,10 +3218,10 @@ function notaTurnoComentario({ numero, maximo, producto = null }) {
   ].filter(Boolean).join('\n')
 }
 
-// Modo solo comentarios: el cliente escribió por DM. Elena no contesta; se guarda lo que
-// dijo y, si nadie del equipo lo tiene todavía, se crea la tarjeta en Redes como si
-// hubiera pedido un asesor (decisión del dueño, 2026-12-09).
-async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSoportado }) {
+// Modo solo comentarios: el cliente escribió por DM y Elena no le contesta (escribió
+// directo, o ya usó sus respuestas). Se guarda lo que dijo y Elena lee la conversación para
+// sacar el contacto; no se crea tarjeta (dueño, 2026-12-11, cambia la del 2026-12-09).
+async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSoportado, elenaApagadaEnDm = RESPUESTAS_ELENA_DM === 0 }) {
   try {
     const tipos = (adjuntos ?? []).map(a => a.type).filter(Boolean)
     // Lo que adjuntó va SIEMPRE, aunque también escriba ("¿cuánto vale este?" + el reel): sin
@@ -3257,7 +3257,16 @@ async function anotarDmParaElEquipo(psid, { texto, adjuntos, storyReply, noSopor
       evento(psid, 'contacto_guardado', 'telefono_contacto (dm)')
       sincronizarClienteRed(psid, userInfo).catch(() => {})
     }
-    await avisarAlEquipo(psid, userInfo, contenido)
+    // Dueño, 2026-12-11: un DM directo NO crea tarjeta en el sistema de ventas; el equipo lo
+    // ve en Instagram y Elena solo lee para sacar el contacto (arriba). La tarjeta es para lo
+    // que llega por comentarios y atiende Elena: sale tras su última respuesta (ver
+    // turnoDm en _handleMessage). La única excepción es con Elena apagada en los DM
+    // (IG_RESPUESTAS_ELENA_DM=0): ahí la respuesta al privado de un comentario sí avisa,
+    // porque nadie más le diría al equipo que ese cliente contestó.
+    const vieneDeComentario = elenaApagadaEnDm &&
+      Boolean(await turnoDeElenaEnDm(psid, { maximo: Number.POSITIVE_INFINITY }).catch(() => null))
+    if (vieneDeComentario) await avisarAlEquipo(psid, userInfo, contenido)
+    else log.info('dm_sin_tarjeta', { cliente: psid })
   } catch (e) {
     console.warn('[dm] no se pudo anotar el mensaje:', e.message)
   }
