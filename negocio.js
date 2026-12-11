@@ -154,12 +154,19 @@ function notaSinDescuento(producto) {
 // estén en existencia para entrega inmediata, eso también se lo puede decir a la gente". Va
 // en la respuesta de la herramienta, como notaSinDescuento. La tienda no se dice: la existencia
 // suma las sedes activas y se recarga cada 30 min.
+//
+// Desde 2026-12-11 (dueño) sí se dice CUÁNTAS hay ("hay 2 en existencia"), para que el
+// cliente vea la oportunidad (promoción de existencia, 5 %). Lo que no sabe Elena es de qué
+// color o tela son esas unidades (el inventario no va por variante): eso, y las fotos de las
+// disponibles, lo confirma un asesor. La tienda sigue sin decirse.
 function notaEnExistencia(producto) {
-  if (!(Number(producto?.existencias) > 0)) return null;
+  const n = Number(producto?.existencias);
+  if (!(n > 0)) return null;
   const desc = aplicaDescuentoEfectivo(producto) && porcentajeDescuentoEfectivo
     ? ` y, pagando en efectivo o transferencia, tiene el ${porcentajeDescuentoEfectivo}% de descuento`
     : '';
-  return `EN EXISTENCIA: lo tenemos para entrega inmediata${desc}. Díselo como ventaja para cerrar ("este lo tenemos en existencia para entrega inmediata 🙌"). No digas en qué tienda está ni cuántas unidades hay: para coordinar la entrega o la tienda, un asesor.`;
+  const cuantas = n === 1 ? 'hay 1 unidad' : `hay ${n} unidades`;
+  return `EN EXISTENCIA: ${cuantas} para entrega inmediata${desc}. Díselo como ventaja para cerrar ("este lo tenemos en existencia para entrega inmediata, ${n === 1 ? 'nos queda 1' : `tenemos ${n}`} 🙌"). NO sabes de qué color o tela son esas unidades ni puedes mandar fotos de ellas: si pregunta por el color/tela de las disponibles o quiere verlas, dile que un asesor se lo confirma y ofrécele pasarlo. Si lo quiere en otro color o tela, se fabrica sobre pedido (eso no lleva el descuento ni las promociones de existencia). No digas en qué tienda está.`;
 }
 
 // Total con descuento de un carrito: el % se aplica solo a las líneas cuyo producto está

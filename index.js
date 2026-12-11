@@ -1233,14 +1233,21 @@ function fichaParaComentario(nombreProducto) {
   } else if (Number(info.precio) > 0) {
     const promo = promociones.promoPara(p)
     const precio = promo?.aplica ? promo.precioPromo : info.precio
+    // A qué aplica la promoción (sistema de ventas, 2026-12-10): "en existencia", "una
+    // sola pieza", "también sobre pedido"… para que no parezca que vale para todo.
+    const alcance = promo?.aplica ? promociones.textoAlcance(promo.promo) : ''
+    const paraQue = /existencia/.test(alcance) && !/pedido/.test(alcance) ? ' (en las que tenemos en existencia)'
+      : /pieza/.test(alcance) ? ' (es una sola pieza)' : ''
     let linea = promo?.aplica
-      ? `💰 En promoción: antes ${pesos(promo.precioLista)}, ahora ${pesos(promo.precioPromo)}.`
+      ? `💰 En promoción${paraQue}: antes ${pesos(promo.precioLista)}, ahora ${pesos(promo.precioPromo)}.`
       : `💰 ${pesos(precio)}.`
     const efectivo = negocio.aplicaDescuentoEfectivo(p) && negocio.conDescuentoEfectivo(Number(precio))
     if (efectivo) linea += ` Pagando en efectivo o transferencia te queda en ${pesos(efectivo)}.`
     lineas.push(linea)
   }
-  if (Number(p.existencias) > 0) lineas.push('🚚 Disponible para entrega inmediata.')
+  // Cuántas hay, sí (dueño, 2026-12-11); de qué color o tela son, lo confirma el equipo.
+  const n = Number(p.existencias)
+  if (n > 0) lineas.push(`🚚 ${n === 1 ? 'Nos queda 1' : `Tenemos ${n}`} en existencia para entrega inmediata (te confirmamos el color o la tela de ${n === 1 ? 'esa unidad' : 'cada una'}).`)
   if (p.medidas) lineas.push(`📏 Medidas: ${String(p.medidas).slice(0, 80)}`)
   const hoja = catalogos.hojaDelProducto(p.nombre)
   const enHoja = hoja ? catalogos.hoja(hoja.nombre) : null

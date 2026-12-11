@@ -29,7 +29,7 @@ const CONTRATO = {
 
 // Tablas de las que el agente puede prescindir: si no están, tiene un respaldo.
 const OPCIONALES = new Set(['configuracion', 'catalogos', 'catalogo_paginas', 'promociones', 'promocion_tienda',
-  'categorias_renombradas', 'dias_especiales']);
+  'promocion_productos', 'categorias_renombradas', 'dias_especiales']);
 const CONTRATO_OPCIONAL = {
   configuracion:    ['clave', 'valor'],
   // Catálogos visuales de Gestión (catalogos.js). Sin ellos el agente sigue con PDF y
@@ -43,6 +43,10 @@ const CONTRATO_OPCIONAL = {
   promociones:      ['id', 'nombre', 'producto_id', 'config_id', 'variante_id', 'tipo', 'valor',
                      'fecha_inicio', 'fecha_fin', 'activa'],
   promocion_tienda: ['promocion_id', 'tienda_id'],
+  // Lo que rebaja cada promoción (2026-10-28: una promoción, varios productos). Las
+  // columnas producto_id/config_id/variante_id de `promociones` solo guardan el primero:
+  // sin esta tabla el agente cae a ellas y ve un solo producto por promoción.
+  promocion_productos: ['promocion_id', 'producto_id', 'config_id', 'variante_id', 'sin_versiones'],
   // Renombres de Inventario → Categorías (aplicarRenombres). Sin la tabla, una categoría
   // renombrada sale como "nueva" hasta que se agregue a negocio.json.
   categorias_renombradas: ['nombre_viejo', 'nombre_nuevo'],

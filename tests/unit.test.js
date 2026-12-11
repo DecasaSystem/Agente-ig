@@ -517,3 +517,17 @@ test('fichaParaComentario: precio, entrega inmediata y descuento del 5 % solo si
 
   assert.equal(agente.fichaParaComentario('NO EXISTE'), null)
 })
+
+// Dueño, 2026-12-11: la promoción dice para qué es y cuántas hay en existencia.
+test('fichaParaComentario: promoción de existencia con cuántas hay y el color lo confirma el equipo', () => {
+  const P = require('../promociones')
+  const fila = { id: 1, nombre: 'Feria', producto_id: 9, tipo: 'porcentaje', valor: '20', fecha_inicio: '2000-01-01', fecha_fin: '2999-12-31', tiendas: 'Unicentro', aplica_a: 'existencia' }
+  agente.setInventarioParaPruebas([
+    { nombre: 'SOFA NUBE', precio: 1000000, subcategoria: 'sofas', existencias: 2, promociones: P.repartirPorProducto([fila], null).get(9) },
+  ])
+  const f = agente.fichaParaComentario('SOFA NUBE')
+  assert.match(f.texto, /En promoción \(en las que tenemos en existencia\): antes \$1\.000\.000, ahora \$800\.000/)
+  assert.match(f.texto, /\$760\.000/, 'el 5 % se suma sobre el precio de promoción')
+  assert.match(f.texto, /Tenemos 2 en existencia/)
+  assert.match(f.texto, /color o la tela/)
+})

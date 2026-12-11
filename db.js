@@ -843,31 +843,33 @@ async function consultarStock(nombreProducto) {
 // de hoy se mira al usarlas (core/promociones.js), no aquí. Si la tabla no existe (la
 // migración no ha corrido) o la consulta falla, no hay promociones: se vende a precio de
 // lista, como hace Nueva orden cuando no puede leerlas.
+// Qué rebaja cada una sale de `promocion_productos` (varios productos por promoción desde
+// 2026-10-28); antes se leían las columnas viejas y solo se veía el primer producto.
+// Desde 2026-12-10 también a qué aplica cada una (existencia, pieza con cupo, todo, fabricar).
 async function getPromocionesPorProducto() {
+  const P = require('./promociones')
   try {
-    const [rows] = await pool.query(
-      `SELECT pr.id, pr.nombre, pr.producto_id, pr.config_id, pr.variante_id, pr.tipo, pr.valor,
-              DATE_FORMAT(pr.fecha_inicio, '%Y-%m-%d') AS fecha_inicio,
-              DATE_FORMAT(pr.fecha_fin, '%Y-%m-%d')    AS fecha_fin,
-              GROUP_CONCAT(t.nombre ORDER BY t.nombre SEPARATOR '|') AS tiendas
-       FROM promociones pr
-       JOIN promocion_tienda pt ON pt.promocion_id = pr.id
-       JOIN tiendas t           ON t.id = pt.tienda_id AND t.activa = 1
-       WHERE pr.activa = 1 AND pr.fecha_fin >= CURDATE() - INTERVAL 1 DAY
-       GROUP BY pr.id`
-    )
-    const mapa = new Map()
-    for (const r of rows) {
-      if (!mapa.has(r.producto_id)) mapa.set(r.producto_id, [])
-      mapa.get(r.producto_id).push({
-        id: r.id, nombre: r.nombre || null,
-        config_id: r.config_id ?? null, variante_id: r.variante_id ?? null,
-        tipo: r.tipo, valor: Number(r.valor) || 0,
-        fecha_inicio: r.fecha_inicio, fecha_fin: r.fecha_fin,
-        tiendas: String(r.tiendas ?? '').split('|').filter(Boolean),
-      })
+    let rows
+    try {
+      [rows] = await pool.query(P.sqlPromociones(true))
+    } catch (e) {
+      if (e.code !== 'ER_BAD_FIELD_ERROR') throw e
+      // Base sin las columnas de alcance todavía: como antes (solo existencia).
+      ;[rows] = await pool.query(P.sqlPromociones(false))
     }
-    return mapa
+    let objetivos = null
+    if (rows.length) {
+      try {
+        [objetivos] = await pool.query(
+          `SELECT promocion_id, producto_id, config_id, variante_id, sin_versiones
+           FROM promocion_productos WHERE promocion_id IN (?) ORDER BY id`,
+          [rows.map(r => r.id)]
+        )
+      } catch (e) {
+        console.warn('[inventario] sin promocion_productos: cada promoción con su primer producto:', e.message)
+      }
+    }
+    return require('./promociones').repartirPorProducto(rows, objetivos)
   } catch (e) {
     console.warn('[inventario] no se pudieron leer las promociones:', e.message)
     return new Map()

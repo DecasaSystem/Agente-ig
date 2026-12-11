@@ -199,7 +199,7 @@ test('la ficha muestra la promoción de la 1.40 con el 5 % sobre el precio de pr
   const ficha = agente.formatProducto(INVENTARIO[2])
   assert.ok(ficha.includes('1.40 → $1.500.000 → EN PROMOCIÓN $1.275.000 (pagando en efectivo o transferencia: $1.211.250)'), ficha)
   assert.ok(ficha.includes('1.60 → $1.800.000 (pagando'), ficha)
-  assert.ok(ficha.includes('PROMOCIÓN "Feria de octubre" (1.40) −15 %: queda en $1.275.000 (precio de lista $1.500.000) en Unicentro y Vía El Edén, hasta el 31 de dic.'), ficha)
+  assert.ok(ficha.includes('PROMOCIÓN "Feria de octubre" (1.40; solo para lo que está en existencia) −15 %: queda en $1.275.000 (precio de lista $1.500.000) en Unicentro y Vía El Edén, hasta el 31 de dic.'), ficha)
 })
 
 test('si se fabrica, la promoción aparece marcada como que NO aplica y no se rebaja el precio', () => {
