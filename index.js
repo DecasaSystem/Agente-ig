@@ -1191,18 +1191,61 @@ function identificarProductoPorCaption(caption) {
   const q = normalize(caption ?? '')
   if (!q) return null
 
-  let mejor = null
-  let mejorCobertura = 0
-  for (const p of buscarEnInventario(caption, null, 5)) {
+  // Singular y plural cuentan igual ("SILLAS NUBE GIRATORIA" con "Silla Nube giratoria").
+  // Hay siete productos "nube" (2026-12-11): gana el que tiene más palabras en el texto y,
+  // si dos empatan, no se adivina.
+  const singular = (w) => w.replace(/(es|s)$/, '')
+  const delTexto = new Set(tokens(q).map(singular))
+  // El nombre escrito tal cual, seguido ("silla nube giratoria"), pesa más que las mismas
+  // palabras sueltas ("silla … sala … nube" no es la "Silla de sala nube").
+  const textoSeguido = ` ${tokens(q).map(singular).join(' ')} `
+  const candidatos = []
+  for (const p of buscarEnInventario(caption, null, 8)) {
     const palabras = tokens(normalize(p.nombre)).filter(w => w.length >= 3)
     if (!palabras.length) continue
-    const cobertura = palabras.filter(w => q.includes(w)).length / palabras.length
-    if (cobertura > mejorCobertura) {
-      mejorCobertura = cobertura
-      mejor = p
-    }
+    const encontradas = palabras.filter(w => q.includes(w) || delTexto.has(singular(w))).length
+    const seguido = textoSeguido.includes(` ${tokens(p.nombre).map(singular).join(' ')} `) ? 1 : 0
+    candidatos.push({ p, cobertura: encontradas / palabras.length, seguido, encontradas })
   }
-  return mejorCobertura >= 0.6 ? mejor : null
+  candidatos.sort((a, b) => b.cobertura - a.cobertura || b.seguido - a.seguido || b.encontradas - a.encontradas)
+  const [primero, segundo] = candidatos
+  if (!primero || primero.cobertura < 0.6) return null
+  if (segundo && segundo.p.nombre !== primero.p.nombre && segundo.cobertura === primero.cobertura &&
+      segundo.seguido === primero.seguido && segundo.encontradas === primero.encontradas) return null
+  return primero.p
+}
+
+// Lo que va en el privado cuando se sabe QUÉ producto le gustó (2026-12-11: el dueño quiere
+// un agente que hable del producto, no uno que mande catálogos). Las cifras las pone el
+// código con las mismas reglas de formatProducto (variantes, promoción, existencia y 5 %),
+// nunca el modelo. Devuelve { nombre, texto, url } o null.
+function fichaParaComentario(nombreProducto) {
+  const p = nombreProducto ? inventario.find(x => x.nombre === nombreProducto) : null
+  if (!p) return null
+  const pesos = n => `$${Number(n ?? 0).toLocaleString('es-CO')}`
+  const nombre = String(p.nombre).toLowerCase().replace(/(^|\s)\S/g, s => s.toUpperCase())
+  const info = infoPrecioVariantes(p)
+  const lineas = [`✨ *${nombre}*`]
+  if (info.precio_requiere_asesor) {
+    lineas.push(`💰 Desde ${pesos(info.precio_desde)}, según las opciones que elijas (con gusto te la cotizamos).`)
+  } else if (info.precio === null) {
+    lineas.push(`💰 Desde ${pesos(info.precio_desde)} hasta ${pesos(info.precio_hasta)}, según ${info.tipo_variante ? `la ${String(info.tipo_variante).toLowerCase()}` : 'la opción'} que elijas.`)
+  } else if (Number(info.precio) > 0) {
+    const promo = promociones.promoPara(p)
+    const precio = promo?.aplica ? promo.precioPromo : info.precio
+    let linea = promo?.aplica
+      ? `💰 En promoción: antes ${pesos(promo.precioLista)}, ahora ${pesos(promo.precioPromo)}.`
+      : `💰 ${pesos(precio)}.`
+    const efectivo = negocio.aplicaDescuentoEfectivo(p) && negocio.conDescuentoEfectivo(Number(precio))
+    if (efectivo) linea += ` Pagando en efectivo o transferencia te queda en ${pesos(efectivo)}.`
+    lineas.push(linea)
+  }
+  if (Number(p.existencias) > 0) lineas.push('🚚 Disponible para entrega inmediata.')
+  if (p.medidas) lineas.push(`📏 Medidas: ${String(p.medidas).slice(0, 80)}`)
+  const hoja = catalogos.hojaDelProducto(p.nombre)
+  const enHoja = hoja ? catalogos.hoja(hoja.nombre) : null
+  const url = enHoja?.hoja?.url ?? null
+  return { nombre, texto: lineas.join('\n'), url }
 }
 
 // Para ACCIONES sobre un producto concreto (mandar su foto, meterlo al carrito) no vale
@@ -2896,6 +2939,14 @@ async function describirPublicacion(mediaId) {
   const caption = String(d?.caption ?? '').slice(0, 600)
   // El enlace a la publicación va en la tarjeta de Redes: el asesor ve qué comentó.
   const res = { ...vacia, caption, permalink: d?.permalink ?? null }
+  // Lo primero: ¿el texto de la publicación nombra un producto del inventario? Caso real
+  // del 2026-12-11: la publicación era de la "Silla Nube giratoria" y al cliente le llegó
+  // el catálogo de comedores, porque solo se buscaban palabras de categoría en el texto.
+  // Es lo mismo que ya hace Elena con las respuestas a historias y reels.
+  const delTexto = caption ? identificarProductoPorCaption(caption) : null
+  if (delTexto?.subcategoria) {
+    return { ...res, categoria: delTexto.subcategoria, producto: delTexto.nombre, fuente: 'texto de la publicación' }
+  }
   try {
     let url = d?.media_type === 'VIDEO' ? (d.thumbnail_url ?? null) : (d?.media_url ?? d?.thumbnail_url ?? null)
     if (!url && d?.media_type === 'CAROUSEL_ALBUM') url = await ig.getPrimeraImagenCarrusel(mediaId)
@@ -2955,6 +3006,7 @@ const agenteComentarios = crearAgenteComentarios({
   openai,
   // Lo que se sabe que le interesó (lo dijo, la publicación, la foto exacta) va a su perfil:
   // cuando escriba al interno, la ficha de Clientes → Redes ya sale con eso.
+  fichaProducto: (nombre) => fichaParaComentario(nombre),
   recordarInteres: (usuarioId, { categorias = [], productos = [] }) =>
     actualizarPerfil(usuarioId, { categorias_interes: categorias, productos_interes: productos }),
   modelo: process.env.OPENAI_MODEL_COMENTARIOS || process.env.OPENAI_MODEL_RAPIDO || 'gpt-4o-mini',
@@ -3478,7 +3530,7 @@ module.exports = {
   agenteComentarios, anotarDmParaElEquipo, catalogoQueNombro, describirPublicacion, equipoLoAtiende, avisarComentarioAlEquipo, resumenParaElEquipo, avisarAlEquipo, IG_MODO, categoriasDeTexto,
   _avisosAlEquipo: avisosAlEquipo,
   _catalogos: catalogos,
-  identificarProductoPorCaption, buscarProductoExacto,
+  identificarProductoPorCaption, buscarProductoExacto, fichaParaComentario,
   // Variantes de precio (un producto con varias medidas que valen distinto)
   infoPrecioVariantes, precioMinimo, encontrarVariante, formatProducto, etiquetaPrecio,
   encolar,

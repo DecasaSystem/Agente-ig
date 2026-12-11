@@ -235,7 +235,7 @@ function construirPromptSistema(negocio) {
     '- ignorar: deja "".',
     '',
     '"saludo_privado" (para consulta, queja, ubicacion y horario; si no, ""): el inicio del primer mensaje que le llega por DM. Máximo dos frases, sin precios, cifras ni enlaces.',
-    '- consulta: salúdalo y dale la bienvenida a la tienda. Si "lo_que_le_interesa" trae algo, menciónalo con naturalidad (el sistema agrega después el catálogo de eso: no lo menciones tú). Si "lo_que_le_interesa" es null, NO nombres NINGÚN mueble ni producto, ni lo adivines por la publicación: solo saluda (el sistema le pregunta después qué le gustó).',
+    '- consulta: salúdalo y dale la bienvenida a la tienda. Si "lo_que_le_interesa" trae algo, menciónalo con naturalidad (el sistema agrega después los datos de ese producto, o el catálogo: no los menciones tú). Si "lo_que_le_interesa" es null, NO nombres NINGÚN mueble ni producto, ni lo adivines por la publicación: solo saluda (el sistema le pregunta después qué le gustó).',
     '- Si "ya_le_escribimos" es true, no le des la bienvenida como si fuera nuevo: salúdalo de nuevo.',
     '- queja: salúdalo, lamenta lo ocurrido y pídele que nos cuente qué pasó y su número de pedido si lo tiene.',
     '- ubicacion / horario: solo un saludo cálido de una frase. NO escribas direcciones ni horas: el sistema las agrega después de tu saludo.',
@@ -271,6 +271,8 @@ function crearAgenteComentarios(deps) {
     avisarAlEquipo = async () => {},
     // Guardar en su perfil lo que se sabe que le interesó (va a Clientes → Redes).
     recordarInteres = async () => {},
+    // Nombre, precio (calculado por el código), entrega y hoja del catálogo de UN producto.
+    fichaProducto = () => null,
     // Lo que va en el DM de ubicación y horario. Sale de Gestión del sistema de ventas
     // (core/sedes-horario.js lo deja en negocio) o, mientras no lo haya, de negocio.json.
     // Al horario se le suman los días especiales de las próximas dos semanas.
@@ -461,6 +463,22 @@ function crearAgenteComentarios(deps) {
       if (cat) partes.push(`Y si quieres ir mirando, aquí está nuestro catálogo de ${nombreCat} 👇\n${cat.url}`)
       partes.push('¿Te podemos ayudar con algo más? 😊')
       return partes.join('\n\n')
+    }
+    // Se sabe QUÉ producto le gustó (lo nombra la publicación, es la foto del catálogo o
+    // su nombre sale en la foto): se le habla de ESE producto, no se le manda un catálogo
+    // (dueño, 2026-12-11: comentó la silla Nube giratoria y le llegó el de comedores).
+    let ficha = null
+    if (interes?.producto) { try { ficha = fichaProducto(interes.producto) } catch { ficha = null } }
+    if (ficha?.texto) {
+      const sinPregunta = String(saludo).replace(/\s*¿[^?]*\?/g, '').trim()
+      const saludoFinal = sinPregunta.length >= 8 ? sinPregunta : elegirAzar(yaLeEscribimos ? RESPALDO_SALUDO.deNuevo : RESPALDO_SALUDO.nuevo, azar)
+      const verla = ficha.url ?? cat?.url ?? null
+      return [
+        saludoFinal,
+        ficha.texto,
+        verla ? `Aquí puedes ver más 👇\n${verla}` : null,
+        '¿Quieres que te enviemos más fotos, los colores disponibles o te ayudamos con algo más? 😊',
+      ].filter(Boolean).join('\n\n')
     }
     if (cat) {
       return `${saludo}\n\nTe comparto nuestro catálogo de ${nombreCat} 👇\n${cat.url}\n\n${elegirAzar(CIERRES, azar)}`

@@ -350,10 +350,16 @@ test('describirPublicacion: mira la foto (o la primera del carrusel) y la clasif
 
     // Sin foto o con error: queda solo el texto, nunca lanza.
     ig.descargarImagenPublica = async () => { throw new Error('403') }
-    ig.getMediaDetails = async () => ({ caption: 'Reloj Angel', media_type: 'IMAGE', media_url: 'https://cdn/x.jpg' })
+    ig.getMediaDetails = async () => ({ caption: 'Nuevo ✨', media_type: 'IMAGE', media_url: 'https://cdn/x.jpg' })
     const sinFoto = await agente.describirPublicacion('M-err')
     assert.equal(sinFoto.categoria, null)
-    assert.equal(sinFoto.caption, 'Reloj Angel')
+    assert.equal(sinFoto.caption, 'Nuevo ✨')
+    // Si el texto nombra el producto, eso basta aunque la foto falle (2026-12-11).
+    ig.getMediaDetails = async () => ({ caption: 'Reloj Angel', media_type: 'IMAGE', media_url: 'https://cdn/x.jpg' })
+    const porTexto = await agente.describirPublicacion('M-texto')
+    assert.equal(porTexto.producto, 'RELOJ DE PARED ANGEL')
+    assert.equal(porTexto.categoria, 'relojes')
+    assert.equal(porTexto.fuente, 'texto de la publicación')
   } finally {
     ig.getMediaDetails = orig.det; ig.getPrimeraImagenCarrusel = orig.car
     ig.descargarImagenPublica = orig.des; vision.clasificarImagen = orig.cla
@@ -635,4 +641,36 @@ test('el interés seguro del comentario va al perfil; la sospecha de la foto no'
   })
   await sospecha.a.manejar(comentario('precio'))
   assert.equal(recordados.length, 1)
+})
+
+// Caso real del 2026-12-11: comentó "Prexio" en el reel de la Silla Nube giratoria y le
+// llegó el catálogo de comedores. Si se sabe QUÉ producto es, se le habla de ese producto.
+test('producto conocido: el privado habla de ESE producto (precio del código), no manda un catálogo', async () => {
+  const pedidas = []
+  const { a, llamadas } = montar({
+    caption: 'Silla Nube giratoria, perfecta para tu sala o comedor',
+    publicacion: { categoria: 'sillas_aux', producto: 'SILLAS NUBE GIRATORIA', fuente: 'texto de la publicación' },
+    respuestaIA: { tipo: 'consulta', respuesta_publica: '¡Hola! Ya te escribimos al interno 📩', saludo_privado: '¡Hola! Te damos la bienvenida. ¿En qué podemos ayudarte hoy?' },
+    extra: { fichaProducto: (n) => { pedidas.push(n); return { nombre: 'Sillas Nube Giratoria', texto: '✨ *Sillas Nube Giratoria*\n💰 $980.000.', url: 'https://x.co/c/sillas?hoja=7' } } },
+  })
+  await a.manejar(comentario('Prexio'))
+  const dm = llamadas.privadas[0]
+  assert.deepEqual(pedidas, ['SILLAS NUBE GIRATORIA'])
+  assert.match(dm, /Sillas Nube Giratoria/)
+  assert.match(dm, /\$980\.000/)
+  assert.match(dm, /hoja=7/)
+  assert.doesNotMatch(dm, /catálogo de/)
+  assert.doesNotMatch(dm, /¿En qué podemos ayudarte hoy\?/, 'no dos preguntas seguidas')
+  assert.match(dm, /más fotos/)
+})
+
+test('sin ficha del producto (no está en el inventario cargado) se sigue con el catálogo de su categoría', async () => {
+  const { a, llamadas } = montar({
+    caption: '✨',
+    publicacion: { categoria: 'relojes', producto: 'RELOJ DE PARED ANGEL', fuente: 'foto del catálogo' },
+    respuestaIA: CONSULTA,
+    extra: { fichaProducto: () => null },
+  })
+  await a.manejar(comentario('precio'))
+  assert.match(llamadas.privadas[0], /catálogo de relojes/)
 })

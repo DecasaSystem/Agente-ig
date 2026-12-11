@@ -476,3 +476,44 @@ test('formatProducto: precio combinado y venta por juego, sin "undefined"', () =
   assert.match(juego, /Pieza suelta: \$450\.000/)
   assert.match(juego, /Con cajón/)
 })
+
+// Caso real del 2026-12-11: hay siete productos "nube". El texto de la publicación decía
+// "Silla Nube giratoria" y el inventario la tiene como "SILLAS NUBE GIRATORIA".
+test('identificarProductoPorCaption: singular/plural cuentan igual y entre varios "nube" gana el nombrado', () => {
+  agente.setInventarioParaPruebas([
+    { nombre: 'SOFA NUBE',             precio: 3580000, subcategoria: 'sofas' },
+    { nombre: 'SILLAS NUBE GIRATORIA', precio: 980000,  subcategoria: 'sillas_aux' },
+    { nombre: 'Silla de sala nube',    precio: 2480000, subcategoria: 'sillas_aux' },
+    { nombre: 'Cojin nube',            precio: 130000,  subcategoria: 'accesorios' },
+    { nombre: 'BASE AHORRA ESPACIO',   precio: 1480000, subcategoria: 'bases_comedores' },
+  ])
+  assert.equal(agente.identificarProductoPorCaption('Silla Nube giratoria, perfecta para tu sala o comedor ✨').nombre, 'SILLAS NUBE GIRATORIA')
+  assert.equal(agente.identificarProductoPorCaption('Nuestro sofá Nube 😍').nombre, 'SOFA NUBE')
+  // "Silla nube" encaja igual de bien con dos: no se adivina.
+  assert.equal(agente.identificarProductoPorCaption('Silla nube'), null)
+})
+
+// El privado de un comentario sobre un producto conocido (2026-12-11): las cifras las pone
+// el código, con las reglas de siempre.
+test('fichaParaComentario: precio, entrega inmediata y descuento del 5 % solo si hay existencia', () => {
+  agente.setInventarioParaPruebas([
+    { nombre: 'SILLAS NUBE GIRATORIA', precio: 980000, subcategoria: 'sillas_aux', existencias: 2, medidas: '0.70 x 0.75' },
+    { nombre: 'SOFA NUBE', precio: 3580000, subcategoria: 'sofas', existencias: 0 },
+    { nombre: 'CAMA BALI', precio: 2000000, subcategoria: 'camas', variantes: [
+      { tipo: 'Medida', etiqueta: '1.40', precio: 2000000, precio_adicional: 0 },
+      { tipo: 'Medida', etiqueta: '1.60', precio: 2300000, precio_adicional: 300000 },
+    ] },
+  ])
+  const silla = agente.fichaParaComentario('SILLAS NUBE GIRATORIA')
+  assert.equal(silla.nombre, 'Sillas Nube Giratoria')
+  assert.match(silla.texto, /\$980\.000/)
+  assert.match(silla.texto, /\$931\.000/, '5 % menos pagando en efectivo')
+  assert.match(silla.texto, /entrega inmediata/)
+  assert.match(silla.texto, /0\.70 x 0\.75/)
+
+  const sofa = agente.fichaParaComentario('SOFA NUBE')
+  assert.match(sofa.texto, /\$3\.580\.000/)
+  assert.doesNotMatch(sofa.texto, /efectivo|entrega inmediata/, 'lo que se fabrica no lleva descuento ni entrega inmediata')
+
+  assert.equal(agente.fichaParaComentario('NO EXISTE'), null)
+})
